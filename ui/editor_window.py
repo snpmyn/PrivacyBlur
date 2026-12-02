@@ -271,6 +271,7 @@ class PrivacyEditorWindow:
     ACCENT = "#2563EB"
     ACCENT_HOVER = "#1D4ED8"
     BOX_COLOR = "#EF4444"
+    SELECTED_BOX_COLOR = "#F97316"
     CLOSE_BTN_MAX = 16
     CLOSE_BTN_MIN = 11
     CLOSE_RIGHT_PAD = 8
@@ -1118,7 +1119,7 @@ class PrivacyEditorWindow:
             for idx, rect in enumerate(self.rects):
                 dx1, dy1, dx2, dy2 = self._get_disp_rect_bounds(rect)
                 is_selected = idx == self.selected_idx
-                color = "#2563EB" if is_selected else self.BOX_COLOR
+                color = self.SELECTED_BOX_COLOR if is_selected else self.BOX_COLOR
                 line_w = 3 if is_selected else 2
                 self._draw_rounded_canvas_rect(dx1, dy1, dx2, dy2, r=6, color=color, width=line_w)
                 btn_bounds = self._get_close_button_bounds(dx1, dy1, dx2, dy2)

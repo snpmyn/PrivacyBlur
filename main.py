@@ -115,14 +115,12 @@ def load_source_image(root: tk.Tk, arg_path: Optional[str]) -> Optional[Image.Im
 
 
 def _center_window_with_fixed_width(root: tk.Tk) -> None:
-    """将窗口宽度设为可用工作区的 2/3，高度自适应内容并水平垂直居中"""
+    """将窗口宽高均设为可用工作区的 2/3 并水平垂直居中"""
     root.update_idletasks()
     work_left, work_top, work_w, work_h = _get_work_area(root)
 
     win_w = min(work_w, max(640, int(work_w * 2 / 3)))
-    root.geometry(f"{win_w}x1")
-    root.update_idletasks()
-    win_h = min(work_h, max(360, root.winfo_reqheight()))
+    win_h = min(work_h, max(360, int(work_h * 2 / 3)))
 
     pos_x = work_left + max(0, (work_w - win_w) // 2)
     pos_y = work_top + max(0, (work_h - win_h) // 2)
