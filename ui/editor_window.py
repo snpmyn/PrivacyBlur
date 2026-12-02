@@ -1,8 +1,8 @@
 import tkinter as tk
 from tkinter import messagebox
-from typing import List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple, Union
 
-from PIL import Image, ImageTk
+from PIL import Image, ImageDraw, ImageFont, ImageTk
 
 from core.clipboard_win import set_image_to_clipboard
 from core.image_processor import apply_privacy_masks
@@ -10,9 +10,165 @@ from core.ocr_detector import PrivacyDetector
 
 Rect = Tuple[int, int, int, int]
 BoxWithLabel = Tuple[int, int, int, int, str]
+FontType = Union[ImageFont.FreeTypeFont, ImageFont.ImageFont]
+
+
+def _load_font(size: int, bold: bool = False) -> FontType:
+    candidates = [
+        "C:/Windows/Fonts/msyhbd.ttc" if bold else "C:/Windows/Fonts/msyh.ttc",
+        "C:/Windows/Fonts/simhei.ttf",
+    ]
+    for path in candidates:
+        try:
+            return ImageFont.truetype(path, size=size)
+        except OSError:
+            continue
+    return ImageFont.load_default()
+
+
+def _make_rounded_pill_image(
+        width: int,
+        height: int,
+        radius: int,
+        bg_color: Tuple[int, int, int, int],
+        text: str,
+        text_color: Tuple[int, int, int, int],
+        font_size: int = 13,
+        bold: bool = False,
+        border_color: Optional[Tuple[int, int, int, int]] = None,
+        scale: int = 2,
+) -> ImageTk.PhotoImage:
+    """超采样绘制抗锯齿圆角胶囊/按钮图"""
+    w_hi, h_hi, r_hi = width * scale, height * scale, radius * scale
+    img = Image.new("RGBA", (w_hi, h_hi), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+
+    draw.rounded_rectangle(
+        [0, 0, w_hi - 1, h_hi - 1],
+        radius=r_hi,
+        fill=bg_color,
+        outline=border_color,
+        width=max(1, scale) if border_color else 0,
+    )
+
+    font = _load_font(font_size * scale, bold=bold)
+    bbox = draw.textbbox((0, 0), text, font=font)
+    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    tx = (w_hi - tw) // 2 - bbox[0]
+    ty = (h_hi - th) // 2 - bbox[1]
+    draw.text((tx, ty), text, fill=text_color, font=font)
+
+    img = img.resize((width, height), Image.Resampling.LANCZOS)
+    return ImageTk.PhotoImage(img)
+
+
+class RoundedPillButton(tk.Label):
+    """圆角胶囊按钮组件"""
+
+    def __init__(
+            self,
+            master: tk.Misc,
+            text: str,
+            command: Callable[[], None],
+            width: int = 96,
+            height: int = 34,
+            radius: int = 17,
+            bg_hex: str = "#FFFFFF",
+            hover_hex: str = "#EDF2F7",
+            active_hex: Optional[str] = None,
+            fg_hex: str = "#1F2937",
+            active_fg_hex: Optional[str] = None,
+            border_hex: Optional[str] = "#E2E8F0",
+            font_size: int = 13,
+            bold: bool = False,
+            parent_bg: str = "#F5F7FA",
+    ) -> None:
+        super().__init__(master, bg=parent_bg, cursor="hand2", bd=0, highlightthickness=0)
+        self.text = text
+        self.command = command
+        self.width = width
+        self.height = height
+        self.radius = radius
+        self.bg_rgba = self._hex_to_rgba(bg_hex)
+        self.hover_rgba = self._hex_to_rgba(hover_hex)
+        self.active_rgba = self._hex_to_rgba(active_hex) if active_hex else None
+        self.fg_rgba = self._hex_to_rgba(fg_hex)
+        self.active_fg_rgba = self._hex_to_rgba(active_fg_hex) if active_fg_hex else self.fg_rgba
+        self.border_rgba = self._hex_to_rgba(border_hex) if border_hex else None
+        self.font_size = font_size
+        self.bold = bold
+
+        self._is_hovered = False
+        self._is_active = False
+        self._photo: Optional[ImageTk.PhotoImage] = None
+
+        self._refresh_photo()
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<Button-1>", self._on_click)
+
+    @staticmethod
+    def _hex_to_rgba(hex_str: str) -> Tuple[int, int, int, int]:
+        h = hex_str.lstrip("#")
+        return int(h[:2], 16), int(h[2:4], 16), int(h[4:6], 16), 255
+
+    def set_active(self, active: bool) -> None:
+        self._is_active = active
+        self._refresh_photo()
+
+    def set_text(self, text: str) -> None:
+        self.text = text
+        self._refresh_photo()
+
+    def _refresh_photo(self) -> None:
+        if self._is_active and self.active_rgba is not None:
+            bg = self.active_rgba
+            fg = self.active_fg_rgba
+            border = None
+        elif self._is_hovered:
+            bg = self.hover_rgba
+            fg = self.fg_rgba
+            border = self.border_rgba
+        else:
+            bg = self.bg_rgba
+            fg = self.fg_rgba
+            border = self.border_rgba
+
+        photo = _make_rounded_pill_image(
+            width=self.width,
+            height=self.height,
+            radius=self.radius,
+            bg_color=bg,
+            text=self.text,
+            text_color=fg,
+            font_size=self.font_size,
+            bold=self.bold,
+            border_color=border,
+        )
+        self._photo = photo
+        self.configure(image=photo)
+
+    def _on_enter(self, _event: Any = None) -> None:
+        self._is_hovered = True
+        self._refresh_photo()
+
+    def _on_leave(self, _event: Any = None) -> None:
+        self._is_hovered = False
+        self._refresh_photo()
+
+    def _on_click(self, _event: Any = None) -> None:
+        self.command()
 
 
 class PrivacyEditorWindow:
+    BG_APP = "#F5F7FA"
+    BG_CARD = "#FFFFFF"
+    TEXT_PRIMARY = "#1E293B"
+    TEXT_MUTED = "#64748B"
+    ACCENT = "#2563EB"
+    ACCENT_HOVER = "#1D4ED8"
+    BOX_COLOR = "#EF4444"
+
     def __init__(
             self,
             root: tk.Tk,
@@ -20,12 +176,13 @@ class PrivacyEditorWindow:
             detector: Optional[PrivacyDetector] = None,
     ) -> None:
         self.root = root
-        self.root.title("一键隐私打码小工具（纯本地离线 · 不上传图片）")
+        self.root.title("隐私打码小工具 · 本地离线处理")
+        self.root.configure(bg=self.BG_APP)
 
         self.original_image = source_image.convert("RGB")
         self.detector = detector
 
-        max_w, max_h = 1100, 720
+        max_w, max_h = 1120, 700
         scale_w = max_w / max(1, self.original_image.width)
         scale_h = max_h / max(1, self.original_image.height)
         self.scale = min(1.0, scale_w, scale_h)
@@ -41,81 +198,197 @@ class PrivacyEditorWindow:
         self.drag_start: Optional[Tuple[int, int]] = None
         self.temp_rect_id: Optional[int] = None
         self.tk_img: Optional[ImageTk.PhotoImage] = None
+        self.mode_buttons: dict[str, RoundedPillButton] = {}
 
         self._build_ui()
+        self._bind_shortcuts()
         self._run_auto_detect()
+        self._sync_mode_buttons()
         self._render()
 
     def _build_ui(self) -> None:
-        toolbar = tk.Frame(self.root, padx=10, pady=8, bg="#f4f5f7")
+        # 顶部圆润工具栏卡片
+        toolbar_wrap = tk.Frame(self.root, bg=self.BG_APP, padx=16, pady=12)
+        toolbar_wrap.pack(fill=tk.X)
+
+        toolbar = tk.Frame(
+            toolbar_wrap,
+            bg=self.BG_CARD,
+            padx=14,
+            pady=10,
+            highlightthickness=1,
+            highlightbackground="#E2E8F0",
+        )
         toolbar.pack(fill=tk.X)
 
-        tk.Label(toolbar, text="打码样式：", bg="#f4f5f7", font=("Microsoft YaHei", 10)).pack(side=tk.LEFT)
-        for text, val in [("纯色块（最稳妥）", "solid"), ("马赛克", "mosaic"), ("高斯模糊", "blur")]:
-            tk.Radiobutton(
-                toolbar,
-                text=text,
-                variable=self.mode_var,
-                value=val,
-                bg="#f4f5f7",
-                font=("Microsoft YaHei", 9),
-                command=self._render,
-            ).pack(side=tk.LEFT, padx=4)
-
-        tk.Checkbutton(
+        tk.Label(
             toolbar,
-            text="显示识别框",
-            variable=self.show_boxes_var,
-            bg="#f4f5f7",
-            font=("Microsoft YaHei", 9),
-            command=self._render,
-        ).pack(side=tk.LEFT, padx=(12, 4))
+            text="打码方式",
+            bg=self.BG_CARD,
+            fg=self.TEXT_MUTED,
+            font=("Microsoft YaHei", 10, "bold"),
+        ).pack(side=tk.LEFT, padx=(2, 10))
 
-        tk.Button(
+        modes = [
+            ("纯色块", "solid", 76),
+            ("马赛克", "mosaic", 76),
+            ("高斯模糊", "blur", 88),
+        ]
+        for label, val, w in modes:
+            btn = RoundedPillButton(
+                toolbar,
+                text=label,
+                command=lambda m=val: self._set_mode(m),
+                width=w,
+                height=32,
+                radius=16,
+                bg_hex="#F8FAFC",
+                hover_hex="#E2E8F0",
+                active_hex=self.ACCENT,
+                fg_hex=self.TEXT_PRIMARY,
+                active_fg_hex="#FFFFFF",
+                border_hex="#E2E8F0",
+                font_size=12,
+                bold=True,
+                parent_bg=self.BG_CARD,
+            )
+            btn.pack(side=tk.LEFT, padx=3)
+            self.mode_buttons[val] = btn
+
+        # 分隔线
+        tk.Frame(toolbar, bg="#E2E8F0", width=1, height=22).pack(side=tk.LEFT, padx=12)
+
+        self.box_toggle_btn = RoundedPillButton(
+            toolbar,
+            text="隐藏框线",
+            command=self._toggle_boxes,
+            width=86,
+            height=32,
+            radius=16,
+            bg_hex="#EFF6FF",
+            hover_hex="#DBEAFE",
+            fg_hex=self.ACCENT,
+            border_hex="#BFDBFE",
+            font_size=12,
+            bold=True,
+            parent_bg=self.BG_CARD,
+        )
+        self.box_toggle_btn.pack(side=tk.LEFT, padx=3)
+
+        RoundedPillButton(
             toolbar,
             text="撤销",
-            font=("Microsoft YaHei", 9),
             command=self._undo,
-        ).pack(side=tk.LEFT, padx=4)
+            width=64,
+            height=32,
+            radius=16,
+            bg_hex="#FFFFFF",
+            hover_hex="#F1F5F9",
+            fg_hex=self.TEXT_PRIMARY,
+            border_hex="#CBD5E1",
+            font_size=12,
+            parent_bg=self.BG_CARD,
+        ).pack(side=tk.LEFT, padx=3)
 
-        tk.Button(
+        RoundedPillButton(
             toolbar,
-            text="清空全部",
-            font=("Microsoft YaHei", 9),
+            text="清空",
             command=self._clear_all,
-        ).pack(side=tk.LEFT, padx=4)
+            width=64,
+            height=32,
+            radius=16,
+            bg_hex="#FFF5F5",
+            hover_hex="#FEE2E2",
+            fg_hex="#DC2626",
+            border_hex="#FECACA",
+            font_size=12,
+            parent_bg=self.BG_CARD,
+        ).pack(side=tk.LEFT, padx=3)
 
-        tk.Button(
+        # 右侧主操作按钮
+        RoundedPillButton(
             toolbar,
-            text="一键复制到剪贴板",
-            bg="#1677ff",
-            fg="white",
-            font=("Microsoft YaHei", 10, "bold"),
-            padx=12,
+            text="复制并完成",
             command=self._copy_and_close,
+            width=116,
+            height=34,
+            radius=17,
+            bg_hex=self.ACCENT,
+            hover_hex=self.ACCENT_HOVER,
+            fg_hex="#FFFFFF",
+            border_hex=None,
+            font_size=13,
+            bold=True,
+            parent_bg=self.BG_CARD,
         ).pack(side=tk.RIGHT)
 
-        tip = tk.Label(
-            self.root,
-            text="操作提示：鼠标按住拖动可手动补打码框；单击红色识别框可移除误标；完成后点右上角直接复制发给别人。",
-            fg="#555555",
-            font=("Microsoft YaHei", 9),
-            pady=4,
+        self.count_badge = RoundedPillButton(
+            toolbar,
+            text="已打码 0 处",
+            command=lambda: None,
+            width=96,
+            height=30,
+            radius=15,
+            bg_hex="#F1F5F9",
+            hover_hex="#F1F5F9",
+            fg_hex=self.TEXT_MUTED,
+            border_hex=None,
+            font_size=12,
+            bold=True,
+            parent_bg=self.BG_CARD,
         )
-        tip.pack(fill=tk.X)
+        self.count_badge.configure(cursor="arrow")
+        self.count_badge.unbind("<Button-1>")
+        self.count_badge.pack(side=tk.RIGHT, padx=(0, 10))
+
+        # 画布区域
+        canvas_wrap = tk.Frame(self.root, bg=self.BG_APP, padx=16)
+        canvas_wrap.pack()
 
         self.canvas = tk.Canvas(
-            self.root,
+            canvas_wrap,
             width=self.disp_w,
             height=self.disp_h,
-            bg="#222222",
-            highlightthickness=0,
+            bg="#0F172A",
+            highlightthickness=1,
+            highlightbackground="#CBD5E1",
         )
-        self.canvas.pack(padx=10, pady=(0, 10))
+        self.canvas.pack()
 
         self.canvas.bind("<ButtonPress-1>", self._on_mouse_down)
         self.canvas.bind("<B1-Motion>", self._on_mouse_drag)
         self.canvas.bind("<ButtonRelease-1>", self._on_mouse_up)
+        self.canvas.bind("<Motion>", self._on_mouse_move)
+
+        # 底部柔和提示栏
+        tk.Label(
+            self.root,
+            text="拖动鼠标添加新打码框  ·  单击红色框线移除误标  ·  Ctrl+Z 撤销  ·  纯本地处理不上传",
+            bg=self.BG_APP,
+            fg=self.TEXT_MUTED,
+            font=("Microsoft YaHei", 9),
+            pady=8,
+        ).pack(fill=tk.X)
+
+    def _bind_shortcuts(self) -> None:
+        self.root.bind("<Control-z>", lambda _e: self._undo())
+        self.root.bind("<Control-Z>", lambda _e: self._undo())
+
+    def _set_mode(self, mode: str) -> None:
+        self.mode_var.set(mode)
+        self._sync_mode_buttons()
+        self._render()
+
+    def _sync_mode_buttons(self) -> None:
+        current = self.mode_var.get()
+        for val, btn in self.mode_buttons.items():
+            btn.set_active(val == current)
+
+    def _toggle_boxes(self) -> None:
+        next_state = not self.show_boxes_var.get()
+        self.show_boxes_var.set(next_state)
+        self.box_toggle_btn.set_text("隐藏框线" if next_state else "显示框线")
+        self._render()
 
     def _run_auto_detect(self) -> None:
         if not self.detector:
@@ -153,14 +426,23 @@ class PrivacyEditorWindow:
                 return idx
         return -1
 
-    def _on_mouse_down(self, event: "tk.Event[tk.Canvas]") -> None:
+    def _on_mouse_move(self, event: Any = None) -> None:
+        if self.drag_start or event is None:
+            return
+        ox, oy = self._to_orig_coords(event.x, event.y)
+        hit = self._find_clicked_rect_index(ox, oy)
+        self.canvas.configure(cursor="hand2" if hit != -1 else "crosshair")
+
+    def _on_mouse_down(self, event: Any = None) -> None:
+        if event is None:
+            return
         self.drag_start = (event.x, event.y)
         if self.temp_rect_id:
             self.canvas.delete(self.temp_rect_id)
             self.temp_rect_id = None
 
-    def _on_mouse_drag(self, event: "tk.Event[tk.Canvas]") -> None:
-        if not self.drag_start:
+    def _on_mouse_drag(self, event: Any = None) -> None:
+        if not self.drag_start or event is None:
             return
         x0, y0 = self.drag_start
         x1 = max(0, min(self.disp_w, event.x))
@@ -169,11 +451,11 @@ class PrivacyEditorWindow:
             self.canvas.coords(self.temp_rect_id, x0, y0, x1, y1)
         else:
             self.temp_rect_id = self.canvas.create_rectangle(
-                x0, y0, x1, y1, outline="#ff4d4f", width=2, dash=(4, 2)
+                x0, y0, x1, y1, outline="#F97316", width=2, dash=(5, 3)
             )
 
-    def _on_mouse_up(self, event: "tk.Event[tk.Canvas]") -> None:
-        if not self.drag_start:
+    def _on_mouse_up(self, event: Any = None) -> None:
+        if not self.drag_start or event is None:
             return
         x0, y0 = self.drag_start
         x1 = max(0, min(self.disp_w, event.x))
@@ -209,7 +491,32 @@ class PrivacyEditorWindow:
             mode=self.mode_var.get(),
         )
 
+    def _draw_rounded_canvas_rect(
+            self, x1: int, y1: int, x2: int, y2: int, r: int = 6, color: str = "#EF4444"
+    ) -> None:
+        w, h = x2 - x1, y2 - y1
+        if w <= 2 or h <= 2:
+            return
+        r = min(r, w // 2, h // 2)
+        if r <= 1:
+            self.canvas.create_rectangle(x1, y1, x2, y2, outline=color, width=2)
+            return
+        pts = [
+            x1 + r, y1,
+            x2 - r, y1,
+            x2, y1, x2, y1 + r,
+            x2, y2 - r,
+            x2, y2, x2 - r, y2,
+            x1 + r, y2,
+            x1, y2, x1, y2 - r,
+            x1, y1 + r,
+            x1, y1,
+        ]
+        self.canvas.create_polygon(pts, smooth=True, outline=color, fill="", width=2)
+
     def _render(self) -> None:
+        self.count_badge.set_text(f"已打码 {len(self.rects)} 处")
+
         processed = self._get_processed_original()
         display_img = processed.resize((self.disp_w, self.disp_h), Image.Resampling.BILINEAR)
         self.tk_img = ImageTk.PhotoImage(display_img)
@@ -223,7 +530,7 @@ class PrivacyEditorWindow:
                 dy1 = int(min(y1, y2) * self.scale)
                 dx2 = int(max(x1, x2) * self.scale)
                 dy2 = int(max(y1, y2) * self.scale)
-                self.canvas.create_rectangle(dx1, dy1, dx2, dy2, outline="#ff4d4f", width=2)
+                self._draw_rounded_canvas_rect(dx1, dy1, dx2, dy2, r=6, color=self.BOX_COLOR)
 
     def _copy_and_close(self) -> None:
         final_img = self._get_processed_original()
