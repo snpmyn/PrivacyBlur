@@ -6,10 +6,10 @@ import tkinter as tk
 from dataclasses import dataclass
 from functools import lru_cache, partial
 from pathlib import Path
-from tkinter import messagebox, simpledialog
+from tkinter import filedialog, messagebox, simpledialog
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageTk
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageTk, UnidentifiedImageError
 
 from core.clipboard_win import set_image_to_clipboard
 from core.image_processor import apply_privacy_masks
@@ -1414,6 +1414,25 @@ class PrivacyEditorWindow:
         self.capture_btn.pack(side=tk.LEFT, padx=2)
         self._locked_buttons.append(self.capture_btn)
 
+        self.select_btn = RoundedPillButton(
+            toolbar,
+            text="选择",
+            command=self._select_local_image,
+            width=56,
+            height=32,
+            radius=16,
+            bg_hex="#F0FDF4",
+            hover_hex="#DCFCE7",
+            fg_hex="#15803D",
+            border_hex="#BBF7D0",
+            border_width=2,
+            font_size=12,
+            bold=True,
+            parent_bg=self.BG_CARD,
+        )
+        self.select_btn.pack(side=tk.LEFT, padx=2)
+        self._locked_buttons.append(self.select_btn)
+
         self.undo_btn = RoundedPillButton(
             toolbar,
             text="撤销",
@@ -1792,19 +1811,13 @@ class PrivacyEditorWindow:
             daemon=True,
         ).start()
 
-    def _capture_new_region(self) -> None:
-        if self._is_closed or self._ocr_running:
-            return
-        captured = capture_screen_region(self.root, hide_window=self.root)
-        if captured is None or self._is_closed:
-            return
-
+    def _load_source_image(self, image: Image.Image) -> None:
         self._detect_seq += 1
         self._ocr_running = False
         self._stop_ocr_button_animation()
         self._set_ocr_lock_state(False)
 
-        self.original_image = captured.convert("RGB")
+        self.original_image = image.convert("RGB")
         self.rects = []
         self.boxes = []
         self.texts = []
@@ -1834,6 +1847,38 @@ class PrivacyEditorWindow:
 
         if self.auto_ocr_enabled:
             self._start_ocr_detection()
+
+    def _capture_new_region(self) -> None:
+        if self._is_closed or self._ocr_running:
+            return
+        captured = capture_screen_region(self.root, hide_window=self.root)
+        if captured is None or self._is_closed:
+            return
+        self._load_source_image(captured)
+
+    def _select_local_image(self) -> None:
+        if self._is_closed or self._ocr_running:
+            return
+        file_path = filedialog.askopenfilename(
+            parent=self.root,
+            title="选择本地图片",
+            filetypes=[
+                ("图片文件", "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff"),
+                ("PNG 图片", "*.png"),
+                ("JPEG 图片", "*.jpg *.jpeg"),
+                ("所有文件", "*.*"),
+            ],
+        )
+        if not file_path or self._is_closed:
+            return
+        try:
+            with Image.open(file_path) as opened:
+                loaded = opened.convert("RGB")
+        except (OSError, UnidentifiedImageError, ValueError) as exc:
+            logger.warning("Failed to open local image (%s): %s", file_path, exc)
+            messagebox.showerror("打开失败", "无法读取所选图片文件，请选择有效的图片。", parent=self.root)
+            return
+        self._load_source_image(loaded)
 
     def _place_text_at(self, tx: int, ty: int) -> None:
         if self._ocr_running:
