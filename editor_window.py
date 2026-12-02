@@ -474,7 +474,7 @@ class PrivacyEditorWindow:
         self._locked_buttons.append(self.copy_btn)
 
         self.count_badge = self._make_button(
-            toolbar, "count", "已打码 0 处", lambda: None,
+            toolbar, "count", "已标注 0 处", lambda: None,
             width=88, height=30, radius=15, border_width=1, font_size=12, bold=True,
         )
         self.count_badge.configure(cursor="arrow")
@@ -1643,7 +1643,7 @@ class PrivacyEditorWindow:
 
     def _render(self, force_image: bool = False) -> None:
         total_items = len(self.rects) + len(self.boxes) + len(self.texts) + len(self.arrows)
-        self.count_badge.set_text(f"已打码 {total_items} 处")
+        self.count_badge.set_text(f"已标注 {total_items} 处")
 
         display_img, rebuilt = self._get_display_image(force_image=force_image)
         if rebuilt or self.tk_img is None:
