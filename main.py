@@ -1,14 +1,17 @@
 import ctypes
 import sys
 import tkinter as tk
+from ctypes import wintypes
 from tkinter import filedialog, messagebox
-from typing import Optional
+from typing import Optional, Tuple
 
 from PIL import Image
 
 from core.clipboard_win import get_image_from_clipboard
 from core.ocr_detector import PrivacyDetector
 from ui.editor_window import PrivacyEditorWindow
+
+SPI_GETWORKAREA = 0x0030
 
 
 def _enable_windows_dpi_awareness() -> None:
@@ -33,11 +36,32 @@ def _enable_windows_dpi_awareness() -> None:
             pass
 
 
+def _get_work_area(root: tk.Tk) -> Tuple[int, int, int, int]:
+    """返回可用工作区 (left, top, width, height)，自动避开任务栏"""
+    windll = getattr(ctypes, "windll", None)
+    user32 = getattr(windll, "user32", None) if windll is not None else None
+    if user32 is not None and hasattr(user32, "SystemParametersInfoW"):
+        rect = wintypes.RECT()
+        ok = user32.SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            ctypes.byref(rect),
+            0,
+        )
+        if ok:
+            work_w = max(1, rect.right - rect.left)
+            work_h = max(1, rect.bottom - rect.top)
+            return rect.left, rect.top, work_w, work_h
+
+    return 0, 0, root.winfo_screenwidth(), root.winfo_screenheight()
+
+
 def load_source_image(arg_path: Optional[str]) -> Optional[Image.Image]:
     """优先读取命令行图片路径；否则读取剪贴板图片；若无则提供本地选图兜底"""
     if arg_path:
         try:
-            return Image.open(arg_path).convert("RGB")
+            with Image.open(arg_path) as img:
+                return img.convert("RGB")
         except (OSError, ValueError) as exc:
             messagebox.showerror("打开失败", f"无法读取图片：{exc}")
             return None
@@ -64,10 +88,27 @@ def load_source_image(arg_path: Optional[str]) -> Optional[Image.Image]:
         return None
 
     try:
-        return Image.open(file_path).convert("RGB")
+        with Image.open(file_path) as img:
+            return img.convert("RGB")
     except (OSError, ValueError) as exc:
         messagebox.showerror("打开失败", f"无法读取图片：{exc}")
         return None
+
+
+def _center_window_with_fixed_width(root: tk.Tk) -> None:
+    """将窗口宽度设为可用工作区的 2/3，高度自适应内容并水平垂直居中"""
+    root.update_idletasks()
+    work_left, work_top, work_w, work_h = _get_work_area(root)
+
+    win_w = min(work_w, max(640, int(work_w * 2 / 3)))
+    # 固定宽度后先刷新一次，获取工具栏、画布与提示栏的自然高度
+    root.geometry(f"{win_w}x1")
+    root.update_idletasks()
+    win_h = min(work_h, max(360, root.winfo_reqheight()))
+
+    pos_x = work_left + max(0, (work_w - win_w) // 2)
+    pos_y = work_top + max(0, (work_h - win_h) // 2)
+    root.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
 
 
 def main() -> None:
@@ -86,8 +127,8 @@ def main() -> None:
     detector = PrivacyDetector()
     PrivacyEditorWindow(root, source_image, detector=detector)
 
-    # 先完成控件布局与首帧渲染，再显示完整窗口，避免先闪现小框再变大
-    root.update_idletasks()
+    # 先完成控件布局、居中计算与首帧渲染，再显示完整窗口
+    _center_window_with_fixed_width(root)
     root.deiconify()
     root.mainloop()
 

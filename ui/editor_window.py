@@ -1,6 +1,6 @@
 import threading
 import tkinter as tk
-from functools import partial
+from functools import lru_cache, partial
 from tkinter import messagebox
 from typing import Any, Callable, List, Optional, Tuple, Union
 
@@ -13,9 +13,11 @@ from core.ocr_detector import PrivacyDetector
 Rect = Tuple[int, int, int, int]
 BoxWithLabel = Tuple[int, int, int, int, str]
 FontType = Union[ImageFont.FreeTypeFont, ImageFont.ImageFont]
+RgbaColor = Tuple[int, int, int, int]
 
 
-def _load_font(size: int, bold: bool = False) -> FontType:
+@lru_cache(maxsize=16)
+def _load_font_cached(size: int, bold: bool = False) -> FontType:
     candidates = [
         "C:/Windows/Fonts/msyhbd.ttc" if bold else "C:/Windows/Fonts/msyh.ttc",
         "C:/Windows/Fonts/simhei.ttf",
@@ -28,19 +30,20 @@ def _load_font(size: int, bold: bool = False) -> FontType:
     return ImageFont.load_default()
 
 
-def _make_rounded_pill_image(
+@lru_cache(maxsize=128)
+def _render_pill_rgba_cached(
         width: int,
         height: int,
         radius: int,
-        bg_color: Tuple[int, int, int, int],
+        bg_color: RgbaColor,
         text: str,
-        text_color: Tuple[int, int, int, int],
-        font_size: int = 13,
-        bold: bool = False,
-        border_color: Optional[Tuple[int, int, int, int]] = None,
+        text_color: RgbaColor,
+        font_size: int,
+        bold: bool,
+        border_color: Optional[RgbaColor],
         scale: int = 2,
-) -> ImageTk.PhotoImage:
-    """超采样绘制抗锯齿圆角胶囊/按钮图"""
+) -> Image.Image:
+    """超采样绘制抗锯齿圆角胶囊底图（缓存 RGBA 图，避免重复绘字与读字体）"""
     w_hi, h_hi, r_hi = width * scale, height * scale, radius * scale
     img = Image.new("RGBA", (w_hi, h_hi), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
@@ -53,15 +56,14 @@ def _make_rounded_pill_image(
         width=max(1, scale) if border_color else 0,
     )
 
-    font = _load_font(font_size * scale, bold=bold)
+    font = _load_font_cached(font_size * scale, bold=bold)
     bbox = draw.textbbox((0, 0), text, font=font)
     tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
     tx = (w_hi - tw) // 2 - bbox[0]
     ty = (h_hi - th) // 2 - bbox[1]
     draw.text((tx, ty), text, fill=text_color, font=font)
 
-    img = img.resize((width, height), Image.Resampling.LANCZOS)
-    return ImageTk.PhotoImage(img)
+    return img.resize((width, height), Image.Resampling.LANCZOS)
 
 
 class RoundedPillButton(tk.Label):
@@ -110,15 +112,19 @@ class RoundedPillButton(tk.Label):
         self.bind("<Button-1>", self._on_click)
 
     @staticmethod
-    def _hex_to_rgba(hex_str: str) -> Tuple[int, int, int, int]:
+    def _hex_to_rgba(hex_str: str) -> RgbaColor:
         h = hex_str.lstrip("#")
         return int(h[:2], 16), int(h[2:4], 16), int(h[4:6], 16), 255
 
     def set_active(self, active: bool) -> None:
+        if self._is_active == active:
+            return
         self._is_active = active
         self._refresh_photo()
 
     def set_text(self, text: str) -> None:
+        if self.text == text:
+            return
         self.text = text
         self._refresh_photo()
 
@@ -136,7 +142,7 @@ class RoundedPillButton(tk.Label):
             fg = self.fg_rgba
             border = self.border_rgba
 
-        photo = _make_rounded_pill_image(
+        rgba_img = _render_pill_rgba_cached(
             width=self.width,
             height=self.height,
             radius=self.radius,
@@ -147,6 +153,7 @@ class RoundedPillButton(tk.Label):
             bold=self.bold,
             border_color=border,
         )
+        photo = ImageTk.PhotoImage(rgba_img)
         self._photo = photo
         self.configure(image=photo)
 
@@ -211,8 +218,7 @@ class PrivacyEditorWindow:
         self._sync_mode_buttons()
         self._render()
 
-        if self.detector:
-            threading.Thread(target=self._detect_worker, daemon=True).start()
+        threading.Thread(target=self._detect_worker, daemon=True).start()
 
     def _build_ui(self) -> None:
         toolbar_wrap = tk.Frame(self.root, bg=self.BG_APP, padx=16, pady=12)
@@ -394,9 +400,8 @@ class PrivacyEditorWindow:
         self._render()
 
     def _detect_worker(self) -> None:
-        if not self.detector:
-            return
-        detected: List[BoxWithLabel] = self.detector.detect(self.original_image)
+        detector = self.detector or PrivacyDetector()
+        detected: List[BoxWithLabel] = detector.detect(self.original_image)
         new_rects = [(x1, y1, x2, y2) for (x1, y1, x2, y2, _) in detected]
         try:
             if self.root.winfo_exists():
@@ -505,6 +510,26 @@ class PrivacyEditorWindow:
             mode=self.mode_var.get(),
         )
 
+    def _get_display_image(self) -> Image.Image:
+        if not self.rects:
+            return self._base_disp_image
+
+        # 预览阶段直接在缩放图上打码，避免大图每次重绘都整张原图打码
+        disp_rects: List[Rect] = [
+            (
+                int(min(x1, x2) * self.scale),
+                int(min(y1, y2) * self.scale),
+                int(max(x1, x2) * self.scale),
+                int(max(y1, y2) * self.scale),
+            )
+            for (x1, y1, x2, y2) in self.rects
+        ]
+        return apply_privacy_masks(
+            self._base_disp_image,
+            disp_rects,
+            mode=self.mode_var.get(),
+        )
+
     def _draw_rounded_canvas_rect(
             self, x1: int, y1: int, x2: int, y2: int, r: int = 6, color: str = "#EF4444"
     ) -> None:
@@ -531,12 +556,7 @@ class PrivacyEditorWindow:
     def _render(self) -> None:
         self.count_badge.set_text(f"已打码 {len(self.rects)} 处")
 
-        if self.rects:
-            processed = self._get_processed_original()
-            display_img = processed.resize((self.disp_w, self.disp_h), Image.Resampling.BILINEAR)
-        else:
-            display_img = self._base_disp_image
-
+        display_img = self._get_display_image()
         self.tk_img = ImageTk.PhotoImage(display_img)
 
         self.canvas.delete("all")
