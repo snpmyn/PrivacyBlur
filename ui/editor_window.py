@@ -19,13 +19,24 @@ Rect = Tuple[int, int, int, int]
 BoxWithLabel = Tuple[int, int, int, int, str]
 FontType = Union[ImageFont.FreeTypeFont, ImageFont.ImageFont]
 RgbaColor = Tuple[int, int, int, int]
+CornerName = str  # "nw" | "ne" | "se" | "sw"
+EdgeName = str  # "n" | "s" | "w" | "e"
 
 _PREFS_PATH = Path.home() / ".privacy_masker_prefs.json"
 
 DEFAULT_MASK_MODE = "solid"
 DEFAULT_MASK_COLOR = "#000000"
 DEFAULT_MASK_SHAPE = "rect"
-DEFAULT_ACTIVE_TOOL = "mask"  # "mask" | "text" | "arrow"
+DEFAULT_ACTIVE_TOOL = "mask"  # "mask" | "box" | "text" | "arrow"
+
+HANDLE_HALF_SIZE = 5
+HANDLE_HIT_RADIUS = 7
+EDGE_HIT_TOLERANCE = 6
+MIN_BOX_SIZE_ORIG = 12
+MIN_TEXT_FONT_SIZE = 10
+MAX_TEXT_FONT_SIZE = 120
+MIN_TEXT_BOX_W = 24
+MIN_TEXT_BOX_H = 20
 
 MASK_MODE_LABELS: Dict[str, str] = {
     "solid": "纯色块",
@@ -95,6 +106,21 @@ def _save_prefs(prefs: Dict[str, Any]) -> None:
 
 
 @dataclass
+class BoxAnnotation:
+    """原图坐标系下的高亮/标记选框"""
+
+    x1: int
+    y1: int
+    x2: int
+    y2: int
+    color: str = "#EF4444"
+    width: int = 3
+
+    def as_key(self) -> Tuple[int, int, int, int, str, int]:
+        return (self.x1, self.y1, self.x2, self.y2, self.color, self.width)
+
+
+@dataclass
 class TextAnnotation:
     """原图坐标系下的文本标注"""
 
@@ -103,9 +129,11 @@ class TextAnnotation:
     text: str
     color: str = "#EF4444"
     font_size: int = 20
+    custom_w: Optional[int] = None
+    custom_h: Optional[int] = None
 
-    def as_key(self) -> Tuple[int, int, str, str, int]:
-        return (self.x, self.y, self.text, self.color, self.font_size)
+    def as_key(self) -> Tuple[int, int, str, str, int, Optional[int], Optional[int]]:
+        return (self.x, self.y, self.text, self.color, self.font_size, self.custom_w, self.custom_h)
 
 
 @dataclass
@@ -120,7 +148,10 @@ class ArrowAnnotation:
     width: int = 4
 
     def as_key(self) -> Tuple[int, int, int, int, str, int]:
-        return (self.x1, self.y1, self.x2, self.y2, self.color, self.width)
+        return self.x1, self.y1, self.x2, self.y2, self.color, self.width
+
+
+UndoSnapshot = Tuple[List[Rect], List[BoxAnnotation], List[TextAnnotation], List[ArrowAnnotation]]
 
 
 @lru_cache(maxsize=32)
@@ -601,11 +632,68 @@ def _normalize_shape_rect(x1: int, y1: int, x2: int, y2: int, shape: str) -> Rec
     return cx - half, cy - half, cx - half + side, cy - half + side
 
 
-def _get_text_bounds_orig(item: TextAnnotation) -> Tuple[int, int, int, int]:
-    font = _load_font_cached(item.font_size, bold=True)
-    probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
-    bbox = probe.textbbox((item.x, item.y), item.text, font=font)
-    return int(bbox[0]), int(bbox[1]), int(bbox[2]), int(bbox[3])
+def _find_corner_at_disp(
+        cx: float,
+        cy: float,
+        corners: Dict[CornerName, Tuple[float, float]],
+) -> Optional[CornerName]:
+    for name, (hx, hy) in corners.items():
+        if abs(cx - hx) <= HANDLE_HIT_RADIUS and abs(cy - hy) <= HANDLE_HIT_RADIUS:
+            return name
+    return None
+
+
+def _draw_boxes_on_image(
+        image: Image.Image,
+        boxes: List[BoxAnnotation],
+        coord_scale: float = 1.0,
+) -> Image.Image:
+    if not boxes:
+        return image
+    out = image.copy()
+    draw = ImageDraw.Draw(out)
+    for b in boxes:
+        sx1 = int(round(min(b.x1, b.x2) * coord_scale))
+        sy1 = int(round(min(b.y1, b.y2) * coord_scale))
+        sx2 = int(round(max(b.x1, b.x2) * coord_scale))
+        sy2 = int(round(max(b.y1, b.y2) * coord_scale))
+        line_w = max(2, int(round(b.width * coord_scale)))
+        if sx2 - sx1 > 1 and sy2 - sy1 > 1:
+            draw.rectangle([sx1, sy1, sx2, sy2], outline=b.color, width=line_w)
+    return out
+
+
+def _draw_arrows_on_image(
+        image: Image.Image,
+        arrows: List[ArrowAnnotation],
+        coord_scale: float = 1.0,
+) -> Image.Image:
+    if not arrows:
+        return image
+    out = image.copy()
+    draw = ImageDraw.Draw(out)
+    for arr in arrows:
+        sx1 = arr.x1 * coord_scale
+        sy1 = arr.y1 * coord_scale
+        sx2 = arr.x2 * coord_scale
+        sy2 = arr.y2 * coord_scale
+        line_w = max(2, int(round(arr.width * coord_scale)))
+
+        angle = math.atan2(sy2 - sy1, sx2 - sx1)
+        head_len = max(10.0, line_w * 3.6)
+        head_angle = math.radians(28)
+
+        hx1 = sx2 - head_len * math.cos(angle - head_angle)
+        hy1 = sy2 - head_len * math.sin(angle - head_angle)
+        hx2 = sx2 - head_len * math.cos(angle + head_angle)
+        hy2 = sy2 - head_len * math.sin(angle + head_angle)
+
+        shaft_end_x = sx2 - (head_len * 0.65) * math.cos(angle)
+        shaft_end_y = sy2 - (head_len * 0.65) * math.sin(angle)
+
+        draw.line([(sx1, sy1), (shaft_end_x, shaft_end_y)], fill=arr.color, width=line_w)
+        draw.polygon([(sx2, sy2), (hx1, hy1), (hx2, hy2)], fill=arr.color)
+    return out
 
 
 def _apply_shaped_masks(
@@ -658,66 +746,6 @@ def _apply_shaped_masks(
         return full_masked.filter(ImageFilter.GaussianBlur(radius=8))
 
     return Image.composite(full_masked, image, mask)
-
-
-def _draw_arrows_on_image(
-        image: Image.Image,
-        arrows: List[ArrowAnnotation],
-        coord_scale: float = 1.0,
-) -> Image.Image:
-    if not arrows:
-        return image
-    out = image.copy()
-    draw = ImageDraw.Draw(out)
-    for arr in arrows:
-        sx1 = arr.x1 * coord_scale
-        sy1 = arr.y1 * coord_scale
-        sx2 = arr.x2 * coord_scale
-        sy2 = arr.y2 * coord_scale
-        line_w = max(2, int(round(arr.width * coord_scale)))
-
-        angle = math.atan2(sy2 - sy1, sx2 - sx1)
-        head_len = max(10.0, line_w * 3.6)
-        head_angle = math.radians(28)
-
-        hx1 = sx2 - head_len * math.cos(angle - head_angle)
-        hy1 = sy2 - head_len * math.sin(angle - head_angle)
-        hx2 = sx2 - head_len * math.cos(angle + head_angle)
-        hy2 = sy2 - head_len * math.sin(angle + head_angle)
-
-        shaft_end_x = sx2 - (head_len * 0.65) * math.cos(angle)
-        shaft_end_y = sy2 - (head_len * 0.65) * math.sin(angle)
-
-        draw.line([(sx1, sy1), (shaft_end_x, shaft_end_y)], fill=arr.color, width=line_w)
-        draw.polygon([(sx2, sy2), (hx1, hy1), (hx2, hy2)], fill=arr.color)
-    return out
-
-
-def _draw_text_annotations_on_image(
-        image: Image.Image,
-        annotations: List[TextAnnotation],
-        coord_scale: float = 1.0,
-) -> Image.Image:
-    if not annotations:
-        return image
-    out = image.copy()
-    draw = ImageDraw.Draw(out)
-    for item in annotations:
-        px = int(round(item.x * coord_scale))
-        py = int(round(item.y * coord_scale))
-        fsize = max(10, int(round(item.font_size * coord_scale)))
-        font = _load_font_cached(fsize, bold=True)
-        bbox = draw.textbbox((px, py), item.text, font=font)
-        pad = max(2, fsize // 6)
-        draw.rounded_rectangle(
-            [bbox[0] - pad, bbox[1] - pad, bbox[2] + pad, bbox[3] + pad],
-            radius=max(3, pad),
-            fill="#FFFFFF",
-            outline=item.color,
-            width=max(1, int(round(1.5 * coord_scale)) if coord_scale else 1),
-        )
-        draw.text((px, py), item.text, fill=item.color, font=font)
-    return out
 
 
 class PrivacyEditorWindow:
@@ -775,7 +803,8 @@ class PrivacyEditorWindow:
                 str,
                 str,
                 Tuple[Rect, ...],
-                Tuple[Tuple[int, int, str, str, int], ...],
+                Tuple[Tuple[int, int, int, int, str, int], ...],
+                Tuple[Tuple[int, int, str, str, int, Optional[int], Optional[int]], ...],
                 Tuple[Tuple[int, int, int, int, str, int], ...],
                 int,
                 int,
@@ -784,22 +813,42 @@ class PrivacyEditorWindow:
         self._cached_display_pil: Optional[Image.Image] = None
 
         self.rects: List[Rect] = []
+        self.boxes: List[BoxAnnotation] = []
         self.texts: List[TextAnnotation] = []
         self.arrows: List[ArrowAnnotation] = []
-        self.undo_stack: List[Tuple[List[Rect], List[TextAnnotation], List[ArrowAnnotation]]] = []
+        self.undo_stack: List[UndoSnapshot] = []
         self.selected_idx: Optional[int] = None
+        self.selected_box_idx: Optional[int] = None
         self.selected_text_idx: Optional[int] = None
         self.selected_arrow_idx: Optional[int] = None
 
         self.drag_start: Optional[Tuple[int, int]] = None
         self.moving_rect_idx: Optional[int] = None
+        self.moving_box_idx: Optional[int] = None
         self.moving_text_idx: Optional[int] = None
         self.moving_arrow_idx: Optional[int] = None
         self.move_last_orig: Optional[Tuple[int, int]] = None
         self.move_pushed_undo: bool = False
+
+        # 选框角点缩放状态
+        self.resizing_box_idx: Optional[int] = None
+        self.resizing_box_corner: Optional[CornerName] = None
+        self.resizing_box_anchor_orig: Optional[Tuple[int, int]] = None
+
+        # 文本角点与四边调节宽高状态（对齐选框拖动手感）
+        self.resizing_text_idx: Optional[int] = None
+        self.resizing_text_corner: Optional[CornerName] = None
+        self.resizing_text_anchor_orig: Optional[Tuple[int, int]] = None
+        self.resizing_text_edge_idx: Optional[int] = None
+        self.resizing_text_edge: Optional[EdgeName] = None
+        self.resizing_text_edge_init_bounds_orig: Optional[Tuple[int, int, int, int]] = None
+
+        self.resize_pushed_undo: bool = False
+
         self.pressed_close_idx: Optional[int] = None
         self.hover_close_idx: Optional[int] = None
         self.temp_shape_id: Optional[int] = None
+        self.temp_box_id: Optional[int] = None
         self.temp_arrow_id: Optional[int] = None
         self.tk_img: Optional[ImageTk.PhotoImage] = None
         self._toolbar_card_photo: Optional[ImageTk.PhotoImage] = None
@@ -909,7 +958,6 @@ class PrivacyEditorWindow:
         self.toolbar_bg_canvas.itemconfigure("toolbar_win", width=inner_w, height=content_h)
 
     def _build_ui(self) -> None:
-        # 上、左、右边距统一为 TOOLBAR_OUTER_PAD (8px)
         toolbar_wrap = tk.Frame(
             self.root,
             bg=self.BG_APP,
@@ -935,12 +983,11 @@ class PrivacyEditorWindow:
         self._toolbar_frame = toolbar
         self.toolbar_bg_canvas.create_window(12, 9, anchor=tk.NW, window=toolbar, tags="toolbar_win")
 
-        # 所有按钮、徽标与竖线统一 padx=2
         self.mask_tool_btn = RoundedPillButton(
             toolbar,
             text="打码",
             command=self._on_mask_tool_click,
-            width=64,
+            width=62,
             height=32,
             radius=16,
             bg_hex="#EFF6FF",
@@ -957,11 +1004,31 @@ class PrivacyEditorWindow:
         self.mask_tool_btn.bind("<Button-3>", self._on_mask_button_right_click, add="+")
         self._locked_buttons.append(self.mask_tool_btn)
 
+        self.box_tool_btn = RoundedPillButton(
+            toolbar,
+            text="选框",
+            command=self._on_box_tool_click,
+            width=62,
+            height=32,
+            radius=16,
+            bg_hex="#FEF2F2",
+            hover_hex="#FEE2E2",
+            active_hex="#DC2626",
+            fg_hex="#B91C1C",
+            active_fg_hex="#FFFFFF",
+            border_hex="#FECACA",
+            font_size=12,
+            bold=True,
+            parent_bg=self.BG_CARD,
+        )
+        self.box_tool_btn.pack(side=tk.LEFT, padx=2)
+        self._locked_buttons.append(self.box_tool_btn)
+
         self.text_tool_btn = RoundedPillButton(
             toolbar,
             text="文本",
             command=self._on_text_tool_click,
-            width=62,
+            width=60,
             height=32,
             radius=16,
             bg_hex="#FEF3C7",
@@ -981,7 +1048,7 @@ class PrivacyEditorWindow:
             toolbar,
             text="箭头",
             command=self._on_arrow_tool_click,
-            width=62,
+            width=60,
             height=32,
             radius=16,
             bg_hex="#FEF3C7",
@@ -1057,7 +1124,7 @@ class PrivacyEditorWindow:
             toolbar,
             text="一键 OCR 打码",
             command=self._on_manual_ocr_click,
-            width=108,
+            width=106,
             height=32,
             radius=16,
             bg_hex="#EFF6FF",
@@ -1076,7 +1143,7 @@ class PrivacyEditorWindow:
             toolbar,
             text="隐藏框线",
             command=self._toggle_boxes,
-            width=80,
+            width=78,
             height=32,
             radius=16,
             bg_hex="#F8FAFC",
@@ -1096,7 +1163,7 @@ class PrivacyEditorWindow:
             toolbar,
             text="截图",
             command=self._capture_new_region,
-            width=58,
+            width=56,
             height=32,
             radius=16,
             bg_hex="#F0FDF4",
@@ -1148,7 +1215,7 @@ class PrivacyEditorWindow:
             toolbar,
             text="复制并完成",
             command=self._copy_and_close,
-            width=110,
+            width=108,
             height=34,
             radius=17,
             bg_hex=self.ACCENT,
@@ -1166,7 +1233,7 @@ class PrivacyEditorWindow:
             toolbar,
             text="已打码 0 处",
             command=lambda: None,
-            width=90,
+            width=88,
             height=30,
             radius=15,
             bg_hex="#F1F5F9",
@@ -1183,7 +1250,7 @@ class PrivacyEditorWindow:
 
         tk.Label(
             self.root,
-            text="打码：拖动框选（点右侧徽标调设置）  ·  文本：点击添加/双击修改  ·  箭头：拖动绘制  ·  Delete 删除  ·  Ctrl+Z 撤销",
+            text="文本：拖动四角或四条边调宽高、拖动内部移动、双击修改  ·  箭头：拖动绘制  ·  Delete 删除  ·  Ctrl+Z 撤销",
             bg=self.BG_APP,
             fg=self.TEXT_MUTED,
             font=("Microsoft YaHei", 9),
@@ -1209,8 +1276,45 @@ class PrivacyEditorWindow:
         self.canvas.bind("<Double-Button-1>", self._on_double_click)
         self.canvas.bind("<Motion>", self._on_mouse_move)
 
+    def _clear_selection(self) -> None:
+        self.selected_idx = None
+        self.selected_box_idx = None
+        self.selected_text_idx = None
+        self.selected_arrow_idx = None
+
+    def _clear_moving_state(self) -> None:
+        self.moving_rect_idx = None
+        self.moving_box_idx = None
+        self.moving_text_idx = None
+        self.moving_arrow_idx = None
+        self.move_last_orig = None
+        self.move_pushed_undo = False
+
+    def _clear_resizing_state(self) -> None:
+        self.resizing_box_idx = None
+        self.resizing_box_corner = None
+        self.resizing_box_anchor_orig = None
+        self.resizing_text_idx = None
+        self.resizing_text_corner = None
+        self.resizing_text_anchor_orig = None
+        self.resizing_text_edge_idx = None
+        self.resizing_text_edge = None
+        self.resizing_text_edge_init_bounds_orig = None
+        self.resize_pushed_undo = False
+
+    def _clear_temp_shapes(self) -> None:
+        if self.temp_shape_id:
+            self.canvas.delete(self.temp_shape_id)
+            self.temp_shape_id = None
+        if self.temp_box_id:
+            self.canvas.delete(self.temp_box_id)
+            self.temp_box_id = None
+        if self.temp_arrow_id:
+            self.canvas.delete(self.temp_arrow_id)
+            self.temp_arrow_id = None
+
     def _set_active_tool(self, tool: str) -> None:
-        if tool not in ("mask", "text", "arrow"):
+        if tool not in ("mask", "box", "text", "arrow"):
             return
         self.active_tool = tool
         self._sync_tool_buttons()
@@ -1218,6 +1322,7 @@ class PrivacyEditorWindow:
 
     def _sync_tool_buttons(self) -> None:
         self.mask_tool_btn.set_active(self.active_tool == "mask")
+        self.box_tool_btn.set_active(self.active_tool == "box")
         self.text_tool_btn.set_active(self.active_tool == "text")
         self.arrow_tool_btn.set_active(self.active_tool == "arrow")
 
@@ -1231,6 +1336,11 @@ class PrivacyEditorWindow:
             return
         self._set_active_tool("mask")
         self._open_settings_dialog()
+
+    def _on_box_tool_click(self) -> None:
+        if self._ocr_running:
+            return
+        self._set_active_tool("box")
 
     def _on_text_tool_click(self) -> None:
         if self._ocr_running:
@@ -1322,6 +1432,12 @@ class PrivacyEditorWindow:
             self.selected_text_idx = None
             self._render(force_image=True)
             return
+        if self.selected_box_idx is not None and 0 <= self.selected_box_idx < len(self.boxes):
+            self._push_undo()
+            self.boxes.pop(self.selected_box_idx)
+            self.selected_box_idx = None
+            self._render(force_image=True)
+            return
         if not self.rects:
             return
         idx = (
@@ -1342,28 +1458,23 @@ class PrivacyEditorWindow:
     def _on_escape_shortcut(self, _event: Any = None) -> None:
         if self.drag_start is not None:
             self.drag_start = None
-            if self.temp_shape_id is not None:
-                self.canvas.delete(self.temp_shape_id)
-                self.temp_shape_id = None
-            if self.temp_arrow_id is not None:
-                self.canvas.delete(self.temp_arrow_id)
-                self.temp_arrow_id = None
+            self._clear_temp_shapes()
         if (
                 self.moving_rect_idx is not None
+                or self.moving_box_idx is not None
                 or self.moving_text_idx is not None
                 or self.moving_arrow_idx is not None
+                or self.resizing_box_idx is not None
+                or self.resizing_text_idx is not None
+                or self.resizing_text_edge_idx is not None
         ):
-            self.moving_rect_idx = None
-            self.moving_text_idx = None
-            self.moving_arrow_idx = None
-            self.move_last_orig = None
-            if self.move_pushed_undo and self.undo_stack:
-                self.rects, self.texts, self.arrows = self.undo_stack.pop()
-                self.move_pushed_undo = False
+            was_pushed = self.move_pushed_undo or self.resize_pushed_undo
+            self._clear_moving_state()
+            self._clear_resizing_state()
+            if was_pushed and self.undo_stack:
+                self.rects, self.boxes, self.texts, self.arrows = self.undo_stack.pop()
                 self._render(force_image=True)
-        self.selected_idx = None
-        self.selected_text_idx = None
-        self.selected_arrow_idx = None
+        self._clear_selection()
         self._render(force_image=False)
 
     def _set_ocr_lock_state(self, locked: bool) -> None:
@@ -1371,19 +1482,11 @@ class PrivacyEditorWindow:
             btn.set_disabled(locked)
         if locked:
             self.drag_start = None
-            self.moving_rect_idx = None
-            self.moving_text_idx = None
-            self.moving_arrow_idx = None
-            self.move_last_orig = None
-            self.move_pushed_undo = False
+            self._clear_moving_state()
+            self._clear_resizing_state()
             self.pressed_close_idx = None
             self.hover_close_idx = None
-            if self.temp_shape_id:
-                self.canvas.delete(self.temp_shape_id)
-                self.temp_shape_id = None
-            if self.temp_arrow_id:
-                self.canvas.delete(self.temp_arrow_id)
-                self.temp_arrow_id = None
+            self._clear_temp_shapes()
             self.canvas.configure(cursor="watch")
         else:
             self.canvas.configure(cursor="crosshair")
@@ -1456,22 +1559,17 @@ class PrivacyEditorWindow:
 
         self.original_image = captured.convert("RGB")
         self.rects = []
+        self.boxes = []
         self.texts = []
         self.arrows = []
         self.undo_stack = []
-        self.selected_idx = None
-        self.selected_text_idx = None
-        self.selected_arrow_idx = None
+        self._clear_selection()
         self.drag_start = None
-        self.moving_rect_idx = None
-        self.moving_text_idx = None
-        self.moving_arrow_idx = None
-        self.move_last_orig = None
-        self.move_pushed_undo = False
+        self._clear_moving_state()
+        self._clear_resizing_state()
         self.pressed_close_idx = None
         self.hover_close_idx = None
-        self.temp_shape_id = None
-        self.temp_arrow_id = None
+        self._clear_temp_shapes()
 
         avail_w = max(200, self.canvas_wrap.winfo_width() - 8) if self.canvas_wrap.winfo_width() > 1 else 1120
         avail_h = max(160, self.canvas_wrap.winfo_height() - 8) if self.canvas_wrap.winfo_height() > 1 else 700
@@ -1509,9 +1607,8 @@ class PrivacyEditorWindow:
                 font_size=base_font_size,
             )
         )
+        self._clear_selection()
         self.selected_text_idx = len(self.texts) - 1
-        self.selected_idx = None
-        self.selected_arrow_idx = None
         self._render(force_image=True)
 
     def _toggle_boxes(self) -> None:
@@ -1553,16 +1650,19 @@ class PrivacyEditorWindow:
                     merged.append(r)
                     existing_set.add(r)
             self.rects = merged
+            self._clear_selection()
             self.selected_idx = len(self.rects) - 1
-            self.selected_text_idx = None
-            self.selected_arrow_idx = None
         self._render(force_image=True)
 
     def _push_undo(self) -> None:
         self.undo_stack.append(
             (
                 list(self.rects),
-                [TextAnnotation(t.x, t.y, t.text, t.color, t.font_size) for t in self.texts],
+                [BoxAnnotation(b.x1, b.y1, b.x2, b.y2, b.color, b.width) for b in self.boxes],
+                [
+                    TextAnnotation(t.x, t.y, t.text, t.color, t.font_size, t.custom_w, t.custom_h)
+                    for t in self.texts
+                ],
                 [ArrowAnnotation(a.x1, a.y1, a.x2, a.y2, a.color, a.width) for a in self.arrows],
             )
         )
@@ -1570,22 +1670,19 @@ class PrivacyEditorWindow:
     def _undo(self) -> None:
         if self._ocr_running or not self.undo_stack:
             return
-        self.rects, self.texts, self.arrows = self.undo_stack.pop()
-        self.selected_idx = None
-        self.selected_text_idx = None
-        self.selected_arrow_idx = None
+        self.rects, self.boxes, self.texts, self.arrows = self.undo_stack.pop()
+        self._clear_selection()
         self._render(force_image=True)
 
     def _clear_all(self) -> None:
-        if self._ocr_running or (not self.rects and not self.texts and not self.arrows):
+        if self._ocr_running or (not self.rects and not self.boxes and not self.texts and not self.arrows):
             return
         self._push_undo()
         self.rects = []
+        self.boxes = []
         self.texts = []
         self.arrows = []
-        self.selected_idx = None
-        self.selected_text_idx = None
-        self.selected_arrow_idx = None
+        self._clear_selection()
         self._render(force_image=True)
 
     def _to_orig_coords(self, cx: int, cy: int) -> Tuple[int, int]:
@@ -1601,9 +1698,157 @@ class PrivacyEditorWindow:
         dy2 = max(0, min(self.disp_h, int(max(y1, y2) * self.scale)))
         return dx1, dy1, dx2, dy2
 
+    @staticmethod
+    def _rect_corners(x1: float, y1: float, x2: float, y2: float) -> Dict[CornerName, Tuple[float, float]]:
+        return {
+            "nw": (x1, y1),
+            "ne": (x2, y1),
+            "se": (x2, y2),
+            "sw": (x1, y2),
+        }
+
+    @staticmethod
+    def _find_edge_at_disp(
+            cx: float,
+            cy: float,
+            x1: float,
+            y1: float,
+            x2: float,
+            y2: float,
+            tol: float = EDGE_HIT_TOLERANCE,
+    ) -> Optional[EdgeName]:
+        if x1 - tol <= cx <= x2 + tol:
+            if abs(cy - y1) <= tol:
+                return "n"
+            if abs(cy - y2) <= tol:
+                return "s"
+        if y1 - tol <= cy <= y2 + tol:
+            if abs(cx - x1) <= tol:
+                return "w"
+            if abs(cx - x2) <= tol:
+                return "e"
+        return None
+
+    @staticmethod
+    def _corner_cursor(corner: CornerName) -> str:
+        return "size_nw_se" if corner in ("nw", "se") else "size_ne_sw"
+
+    @staticmethod
+    def _edge_cursor(edge: EdgeName) -> str:
+        return "sb_v_double_arrow" if edge in ("n", "s") else "sb_h_double_arrow"
+
+    def _get_box_disp_bounds(self, b: BoxAnnotation) -> Tuple[float, float, float, float]:
+        left = min(b.x1, b.x2) * self.scale
+        top = min(b.y1, b.y2) * self.scale
+        right = max(b.x1, b.x2) * self.scale
+        bottom = max(b.y1, b.y2) * self.scale
+        return left, top, right, bottom
+
+    def _find_clicked_box_index(self, ox: int, oy: int) -> int:
+        for idx in range(len(self.boxes) - 1, -1, -1):
+            b = self.boxes[idx]
+            left, right = sorted((b.x1, b.x2))
+            top, bottom = sorted((b.y1, b.y2))
+            if left <= ox <= right and top <= oy <= bottom:
+                return idx
+        return -1
+
+    @staticmethod
+    def _text_padding(font_size: int) -> int:
+        return max(8, int(round(font_size * 0.45)))
+
+    @classmethod
+    def _wrap_text_lines(cls, text: str, font: FontType, max_inner_w: float) -> List[str]:
+        if max_inner_w <= 8 or not text:
+            return [text]
+        probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+        lines: List[str] = []
+        for para in text.split("\n"):
+            if not para:
+                lines.append("")
+                continue
+            cur = ""
+            for ch in para:
+                trial = cur + ch
+                w = float(probe.textbbox((0, 0), trial, font=font)[2] - probe.textbbox((0, 0), trial, font=font)[0])
+                if cur and w > max_inner_w:
+                    lines.append(cur)
+                    cur = ch
+                else:
+                    cur = trial
+            lines.append(cur)
+        return lines if lines else [text]
+
+    @classmethod
+    def _compute_text_box_and_pos(
+            cls,
+            x: float,
+            y: float,
+            text: str,
+            font_size: int,
+            custom_w: Optional[float] = None,
+            custom_h: Optional[float] = None,
+    ) -> Tuple[float, float, float, float, float, float, List[str], float]:
+        """
+        返回 (bx1, by1, bx2, by2, tx, ty, lines, line_step_y)，
+        保证圆角框内外边距充裕、文字水平与垂直居中。
+        """
+        fsize = max(10, int(round(font_size)))
+        font = _load_font_cached(fsize, bold=True)
+        pad = cls._text_padding(fsize)
+        probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+
+        if custom_w is not None and custom_w > pad * 2 + 8:
+            lines = cls._wrap_text_lines(text, font=font, max_inner_w=custom_w - pad * 2)
+        else:
+            lines = text.split("\n") if "\n" in text else [text]
+
+        line_boxes = [probe.textbbox((0, 0), ln if ln else " ", font=font) for ln in lines]
+        max_line_w = max((float(b[2] - b[0]) for b in line_boxes), default=1.0)
+        single_h = max((float(b[3] - b[1]) for b in line_boxes), default=float(fsize))
+        line_gap = max(2.0, float(fsize) * 0.2)
+        total_text_h = len(lines) * single_h + max(0, len(lines) - 1) * line_gap
+
+        auto_w = max_line_w + pad * 2
+        auto_h = total_text_h + pad * 2
+
+        box_w = max(auto_w, float(custom_w)) if custom_w is not None else auto_w
+        box_h = max(auto_h, float(custom_h)) if custom_h is not None else auto_h
+
+        bx1 = float(x)
+        by1 = float(y)
+        bx2 = bx1 + box_w
+        by2 = by1 + box_h
+
+        center_x = (bx1 + bx2) / 2.0
+        center_y = (by1 + by2) / 2.0
+
+        first_line_top = center_y - total_text_h / 2.0
+        first_bbox = line_boxes[0]
+        actual_first_top = float(first_bbox[1])
+        ty = first_line_top - actual_first_top
+        tx = center_x - max_line_w / 2.0 - float(first_bbox[0])
+        line_step_y = single_h + line_gap
+        return bx1, by1, bx2, by2, tx, ty, lines, line_step_y
+
+    def _get_text_bounds_orig(self, item: TextAnnotation) -> Tuple[int, int, int, int]:
+        bx1, by1, bx2, by2, _, _, _, _ = self._compute_text_box_and_pos(
+            item.x,
+            item.y,
+            item.text,
+            item.font_size,
+            custom_w=item.custom_w,
+            custom_h=item.custom_h,
+        )
+        return int(round(bx1)), int(round(by1)), int(round(bx2)), int(round(by2))
+
+    def _get_text_disp_bounds(self, item: TextAnnotation) -> Tuple[float, float, float, float]:
+        ox1, oy1, ox2, oy2 = self._get_text_bounds_orig(item)
+        return ox1 * self.scale, oy1 * self.scale, ox2 * self.scale, oy2 * self.scale
+
     def _find_clicked_text_index(self, ox: int, oy: int) -> int:
         for idx in range(len(self.texts) - 1, -1, -1):
-            x1, y1, x2, y2 = _get_text_bounds_orig(self.texts[idx])
+            x1, y1, x2, y2 = self._get_text_bounds_orig(self.texts[idx])
             if x1 - 4 <= ox <= x2 + 4 and y1 - 4 <= oy <= y2 + 4:
                 return idx
         return -1
@@ -1712,8 +1957,12 @@ class PrivacyEditorWindow:
                 self._ocr_running
                 or self.drag_start is not None
                 or self.moving_rect_idx is not None
+                or self.moving_box_idx is not None
                 or self.moving_text_idx is not None
                 or self.moving_arrow_idx is not None
+                or self.resizing_box_idx is not None
+                or self.resizing_text_idx is not None
+                or self.resizing_text_edge_idx is not None
                 or event is None
         ):
             return
@@ -1726,8 +1975,33 @@ class PrivacyEditorWindow:
         if close_idx != -1:
             self.canvas.configure(cursor="hand2")
             return
+
+        if self.selected_box_idx is not None and 0 <= self.selected_box_idx < len(self.boxes):
+            b = self.boxes[self.selected_box_idx]
+            dx1, dy1, dx2, dy2 = self._get_box_disp_bounds(b)
+            corner = _find_corner_at_disp(event.x, event.y, self._rect_corners(dx1, dy1, dx2, dy2))
+            if corner is not None:
+                self.canvas.configure(cursor=self._corner_cursor(corner))
+                return
+
+        if self.selected_text_idx is not None and 0 <= self.selected_text_idx < len(self.texts):
+            item = self.texts[self.selected_text_idx]
+            dx1, dy1, dx2, dy2 = self._get_text_disp_bounds(item)
+            corner = _find_corner_at_disp(event.x, event.y, self._rect_corners(dx1 - 3, dy1 - 3, dx2 + 3, dy2 + 3))
+            if corner is not None:
+                self.canvas.configure(cursor=self._corner_cursor(corner))
+                return
+            edge = self._find_edge_at_disp(event.x, event.y, dx1, dy1, dx2, dy2)
+            if edge is not None:
+                self.canvas.configure(cursor=self._edge_cursor(edge))
+                return
+
         ox, oy = self._to_orig_coords(event.x, event.y)
-        if self._find_clicked_text_index(ox, oy) != -1 or self._find_clicked_arrow_index(ox, oy) != -1:
+        if (
+                self._find_clicked_text_index(ox, oy) != -1
+                or self._find_clicked_arrow_index(ox, oy) != -1
+                or self._find_clicked_box_index(ox, oy) != -1
+        ):
             self.canvas.configure(cursor="fleur")
             return
         hit = self._find_clicked_rect_index(ox, oy)
@@ -1741,64 +2015,121 @@ class PrivacyEditorWindow:
         if close_idx != -1:
             self.pressed_close_idx = close_idx
             self.drag_start = None
-            self.moving_rect_idx = None
-            self.moving_text_idx = None
-            self.moving_arrow_idx = None
+            self._clear_moving_state()
+            self._clear_resizing_state()
             return
 
         self.pressed_close_idx = None
+
+        # 优先检测已选中选框的四角手柄
+        if self.selected_box_idx is not None and 0 <= self.selected_box_idx < len(self.boxes):
+            b = self.boxes[self.selected_box_idx]
+            dx1, dy1, dx2, dy2 = self._get_box_disp_bounds(b)
+            corner = _find_corner_at_disp(event.x, event.y, self._rect_corners(dx1, dy1, dx2, dy2))
+            if corner is not None:
+                min_x, max_x = min(b.x1, b.x2), max(b.x1, b.x2)
+                min_y, max_y = min(b.y1, b.y2), max(b.y1, b.y2)
+                anchor_map = {
+                    "nw": (max_x, max_y),
+                    "ne": (min_x, max_y),
+                    "se": (min_x, min_y),
+                    "sw": (max_x, min_y),
+                }
+                self._clear_moving_state()
+                self._clear_resizing_state()
+                self.drag_start = None
+                self.resizing_box_idx = self.selected_box_idx
+                self.resizing_box_corner = corner
+                self.resizing_box_anchor_orig = anchor_map[corner]
+                self.resize_pushed_undo = False
+                return
+
+        # 优先检测已选中文本的四角手柄与四条边（对齐选框拖动手感）
+        if self.selected_text_idx is not None and 0 <= self.selected_text_idx < len(self.texts):
+            item = self.texts[self.selected_text_idx]
+            dx1, dy1, dx2, dy2 = self._get_text_disp_bounds(item)
+            corner = _find_corner_at_disp(event.x, event.y, self._rect_corners(dx1 - 3, dy1 - 3, dx2 + 3, dy2 + 3))
+            if corner is not None:
+                bx1, by1, bx2, by2 = self._get_text_bounds_orig(item)
+                anchor_map = {
+                    "nw": (bx2, by2),
+                    "ne": (bx1, by2),
+                    "se": (bx1, by1),
+                    "sw": (bx2, by1),
+                }
+                self._clear_moving_state()
+                self._clear_resizing_state()
+                self.drag_start = None
+                self.resizing_text_idx = self.selected_text_idx
+                self.resizing_text_corner = corner
+                self.resizing_text_anchor_orig = anchor_map[corner]
+                self.resize_pushed_undo = False
+                return
+
+            edge = self._find_edge_at_disp(event.x, event.y, dx1, dy1, dx2, dy2)
+            if edge is not None:
+                self._clear_moving_state()
+                self._clear_resizing_state()
+                self.drag_start = None
+                self.resizing_text_edge_idx = self.selected_text_idx
+                self.resizing_text_edge = edge
+                self.resizing_text_edge_init_bounds_orig = self._get_text_bounds_orig(item)
+                self.resize_pushed_undo = False
+                return
+
         ox, oy = self._to_orig_coords(event.x, event.y)
 
         text_idx = self._find_clicked_text_index(ox, oy)
         if text_idx != -1:
+            self._clear_selection()
             self.selected_text_idx = text_idx
-            self.selected_idx = None
-            self.selected_arrow_idx = None
+            self._clear_moving_state()
+            self._clear_resizing_state()
             self.moving_text_idx = text_idx
-            self.moving_rect_idx = None
-            self.moving_arrow_idx = None
             self.move_last_orig = (ox, oy)
-            self.move_pushed_undo = False
             self.drag_start = None
             self._redraw_overlays_only()
             return
 
         arrow_idx = self._find_clicked_arrow_index(ox, oy)
         if arrow_idx != -1:
+            self._clear_selection()
             self.selected_arrow_idx = arrow_idx
-            self.selected_idx = None
-            self.selected_text_idx = None
+            self._clear_moving_state()
+            self._clear_resizing_state()
             self.moving_arrow_idx = arrow_idx
-            self.moving_rect_idx = None
-            self.moving_text_idx = None
             self.move_last_orig = (ox, oy)
-            self.move_pushed_undo = False
+            self.drag_start = None
+            self._redraw_overlays_only()
+            return
+
+        box_idx = self._find_clicked_box_index(ox, oy)
+        if box_idx != -1:
+            self._clear_selection()
+            self.selected_box_idx = box_idx
+            self._clear_moving_state()
+            self._clear_resizing_state()
+            self.moving_box_idx = box_idx
+            self.move_last_orig = (ox, oy)
             self.drag_start = None
             self._redraw_overlays_only()
             return
 
         hit_idx = self._find_clicked_rect_index(ox, oy)
         if hit_idx != -1:
+            self._clear_selection()
             self.selected_idx = hit_idx
-            self.selected_text_idx = None
-            self.selected_arrow_idx = None
+            self._clear_moving_state()
+            self._clear_resizing_state()
             self.moving_rect_idx = hit_idx
-            self.moving_text_idx = None
-            self.moving_arrow_idx = None
             self.move_last_orig = (ox, oy)
-            self.move_pushed_undo = False
             self.drag_start = None
             self._redraw_overlays_only()
             return
 
-        self.selected_idx = None
-        self.selected_text_idx = None
-        self.selected_arrow_idx = None
-        self.moving_rect_idx = None
-        self.moving_text_idx = None
-        self.moving_arrow_idx = None
-        self.move_last_orig = None
-        self.move_pushed_undo = False
+        self._clear_selection()
+        self._clear_moving_state()
+        self._clear_resizing_state()
 
         if self.active_tool == "text":
             self.drag_start = None
@@ -1806,15 +2137,167 @@ class PrivacyEditorWindow:
             return
 
         self.drag_start = (event.x, event.y)
-        if self.temp_shape_id:
-            self.canvas.delete(self.temp_shape_id)
-            self.temp_shape_id = None
-        if self.temp_arrow_id:
-            self.canvas.delete(self.temp_arrow_id)
-            self.temp_arrow_id = None
+        self._clear_temp_shapes()
 
     def _on_mouse_drag(self, event: Any = None) -> None:
         if self._ocr_running or self.pressed_close_idx is not None or event is None:
+            return
+
+        # 缩放选框
+        if (
+                self.resizing_box_idx is not None
+                and self.resizing_box_corner is not None
+                and self.resizing_box_anchor_orig is not None
+        ):
+            idx = self.resizing_box_idx
+            if 0 <= idx < len(self.boxes):
+                cx_orig, cy_orig = self._to_orig_coords(event.x, event.y)
+                ax, ay = self.resizing_box_anchor_orig
+                corner = self.resizing_box_corner
+
+                if corner == "nw":
+                    nx1 = min(cx_orig, ax - MIN_BOX_SIZE_ORIG)
+                    ny1 = min(cy_orig, ay - MIN_BOX_SIZE_ORIG)
+                    nx2, ny2 = ax, ay
+                elif corner == "ne":
+                    nx1, ny1 = ax, min(cy_orig, ay - MIN_BOX_SIZE_ORIG)
+                    nx2 = max(cx_orig, ax + MIN_BOX_SIZE_ORIG)
+                    ny2 = ay
+                elif corner == "se":
+                    nx1, ny1 = ax, ay
+                    nx2 = max(cx_orig, ax + MIN_BOX_SIZE_ORIG)
+                    ny2 = max(cy_orig, ay + MIN_BOX_SIZE_ORIG)
+                else:  # "sw"
+                    nx1 = min(cx_orig, ax - MIN_BOX_SIZE_ORIG)
+                    ny1 = ay
+                    nx2 = ax
+                    ny2 = max(cy_orig, ay + MIN_BOX_SIZE_ORIG)
+
+                nx1 = max(0, min(self.original_image.width - MIN_BOX_SIZE_ORIG, int(nx1)))
+                ny1 = max(0, min(self.original_image.height - MIN_BOX_SIZE_ORIG, int(ny1)))
+                nx2 = max(nx1 + MIN_BOX_SIZE_ORIG, min(self.original_image.width, int(nx2)))
+                ny2 = max(ny1 + MIN_BOX_SIZE_ORIG, min(self.original_image.height, int(ny2)))
+
+                b = self.boxes[idx]
+                if (b.x1, b.y1, b.x2, b.y2) != (nx1, ny1, nx2, ny2):
+                    if not self.resize_pushed_undo:
+                        self._push_undo()
+                        self.resize_pushed_undo = True
+                    b.x1, b.y1, b.x2, b.y2 = nx1, ny1, nx2, ny2
+                    self._render(force_image=True)
+            return
+
+        # 拖动文本四角调宽高（参考选框拖动角点：高低长短随鼠标放大缩小）
+        if (
+                self.resizing_text_idx is not None
+                and self.resizing_text_corner is not None
+                and self.resizing_text_anchor_orig is not None
+        ):
+            idx = self.resizing_text_idx
+            if 0 <= idx < len(self.texts):
+                cx_orig, cy_orig = self._to_orig_coords(event.x, event.y)
+                ax, ay = self.resizing_text_anchor_orig
+                corner = self.resizing_text_corner
+
+                if corner == "nw":
+                    nx1 = min(cx_orig, ax - MIN_TEXT_BOX_W)
+                    ny1 = min(cy_orig, ay - MIN_TEXT_BOX_H)
+                    nx2, ny2 = ax, ay
+                elif corner == "ne":
+                    nx1, ny1 = ax, min(cy_orig, ay - MIN_TEXT_BOX_H)
+                    nx2 = max(cx_orig, ax + MIN_TEXT_BOX_W)
+                    ny2 = ay
+                elif corner == "se":
+                    nx1, ny1 = ax, ay
+                    nx2 = max(cx_orig, ax + MIN_TEXT_BOX_W)
+                    ny2 = max(cy_orig, ay + MIN_TEXT_BOX_H)
+                else:  # "sw"
+                    nx1 = min(cx_orig, ax - MIN_TEXT_BOX_W)
+                    ny1 = ay
+                    nx2 = ax
+                    ny2 = max(cy_orig, ay + MIN_TEXT_BOX_H)
+
+                nx1 = max(0, min(self.original_image.width - MIN_TEXT_BOX_W, int(nx1)))
+                ny1 = max(0, min(self.original_image.height - MIN_TEXT_BOX_H, int(ny1)))
+                nx2 = max(nx1 + MIN_TEXT_BOX_W, min(self.original_image.width, int(nx2)))
+                ny2 = max(ny1 + MIN_TEXT_BOX_H, min(self.original_image.height, int(ny2)))
+
+                new_w = max(MIN_TEXT_BOX_W, nx2 - nx1)
+                new_h = max(MIN_TEXT_BOX_H, ny2 - ny1)
+                item = self.texts[idx]
+                if (item.x, item.y, item.custom_w, item.custom_h) != (nx1, ny1, new_w, new_h):
+                    if not self.resize_pushed_undo:
+                        self._push_undo()
+                        self.resize_pushed_undo = True
+                    item.x = nx1
+                    item.y = ny1
+                    item.custom_w = new_w
+                    item.custom_h = new_h
+                    self._render(force_image=True)
+            return
+
+        # 拖动文本四条边调节宽高
+        if (
+                self.resizing_text_edge_idx is not None
+                and self.resizing_text_edge is not None
+                and self.resizing_text_edge_init_bounds_orig is not None
+        ):
+            idx = self.resizing_text_edge_idx
+            if 0 <= idx < len(self.texts):
+                cx_orig, cy_orig = self._to_orig_coords(event.x, event.y)
+                bx1, by1, bx2, by2 = self.resizing_text_edge_init_bounds_orig
+                edge = self.resizing_text_edge
+
+                if edge == "e":
+                    nx1, ny1, nx2, ny2 = bx1, by1, max(bx1 + MIN_TEXT_BOX_W, cx_orig), by2
+                elif edge == "w":
+                    nx1, ny1, nx2, ny2 = min(bx2 - MIN_TEXT_BOX_W, cx_orig), by1, bx2, by2
+                elif edge == "s":
+                    nx1, ny1, nx2, ny2 = bx1, by1, bx2, max(by1 + MIN_TEXT_BOX_H, cy_orig)
+                else:  # "n"
+                    nx1, ny1, nx2, ny2 = bx1, min(by2 - MIN_TEXT_BOX_H, cy_orig), bx2, by2
+
+                nx1 = max(0, min(self.original_image.width - MIN_TEXT_BOX_W, int(nx1)))
+                ny1 = max(0, min(self.original_image.height - MIN_TEXT_BOX_H, int(ny1)))
+                nx2 = max(nx1 + MIN_TEXT_BOX_W, min(self.original_image.width, int(nx2)))
+                ny2 = max(ny1 + MIN_TEXT_BOX_H, min(self.original_image.height, int(ny2)))
+
+                new_w = max(MIN_TEXT_BOX_W, nx2 - nx1)
+                new_h = max(MIN_TEXT_BOX_H, ny2 - ny1)
+                item = self.texts[idx]
+                if (item.x, item.y, item.custom_w, item.custom_h) != (nx1, ny1, new_w, new_h):
+                    if not self.resize_pushed_undo:
+                        self._push_undo()
+                        self.resize_pushed_undo = True
+                    item.x = nx1
+                    item.y = ny1
+                    item.custom_w = new_w
+                    item.custom_h = new_h
+                    self._render(force_image=True)
+            return
+
+        if self.moving_box_idx is not None and self.move_last_orig is not None:
+            idx = self.moving_box_idx
+            if 0 <= idx < len(self.boxes):
+                ox, oy = self._to_orig_coords(event.x, event.y)
+                dx = ox - self.move_last_orig[0]
+                dy = oy - self.move_last_orig[1]
+                if dx != 0 or dy != 0:
+                    if not self.move_pushed_undo:
+                        self._push_undo()
+                        self.move_pushed_undo = True
+                    b = self.boxes[idx]
+                    min_x = min(b.x1, b.x2)
+                    max_x = max(b.x1, b.x2)
+                    min_y = min(b.y1, b.y2)
+                    max_y = max(b.y1, b.y2)
+                    w = max_x - min_x
+                    h = max_y - min_y
+                    nx1 = max(0, min(self.original_image.width - w, min_x + dx))
+                    ny1 = max(0, min(self.original_image.height - h, min_y + dy))
+                    b.x1, b.y1, b.x2, b.y2 = nx1, ny1, nx1 + w, ny1 + h
+                    self.move_last_orig = (ox, oy)
+                    self._render(force_image=True)
             return
 
         if self.moving_arrow_idx is not None and self.move_last_orig is not None:
@@ -1847,8 +2330,13 @@ class PrivacyEditorWindow:
                         self._push_undo()
                         self.move_pushed_undo = True
                     item = self.texts[idx]
-                    item.x = max(0, min(self.original_image.width - 10, item.x + dx))
-                    item.y = max(0, min(self.original_image.height - 10, item.y + dy))
+                    bx1, by1, bx2, by2 = self._get_text_bounds_orig(item)
+                    bw = max(10, bx2 - bx1)
+                    bh = max(10, by2 - by1)
+                    max_x = max(0, self.original_image.width - bw)
+                    max_y = max(0, self.original_image.height - bh)
+                    item.x = max(0, min(max_x, item.x + dx))
+                    item.y = max(0, min(max_y, item.y + dy))
                     self.move_last_orig = (ox, oy)
                     self._render(force_image=True)
             return
@@ -1878,6 +2366,16 @@ class PrivacyEditorWindow:
         x0, y0 = self.drag_start
         x1 = max(0, min(self.disp_w, event.x))
         y1 = max(0, min(self.disp_h, event.y))
+
+        if self.active_tool == "box":
+            bx1, by1, bx2, by2 = sorted((x0, x1))[0], sorted((y0, y1))[0], sorted((x0, x1))[1], sorted((y0, y1))[1]
+            if self.temp_box_id:
+                self.canvas.coords(self.temp_box_id, bx1, by1, bx2, by2)
+            else:
+                self.temp_box_id = self.canvas.create_rectangle(
+                    bx1, by1, bx2, by2, outline="#DC2626", width=2, dash=(5, 3)
+                )
+            return
 
         if self.active_tool == "arrow":
             if self.temp_arrow_id:
@@ -1920,22 +2418,21 @@ class PrivacyEditorWindow:
                     self._render(force_image=True)
             return
 
-        if self.moving_arrow_idx is not None:
-            self.moving_arrow_idx = None
-            self.move_last_orig = None
-            self.move_pushed_undo = False
+        if (
+                self.resizing_box_idx is not None
+                or self.resizing_text_idx is not None
+                or self.resizing_text_edge_idx is not None
+        ):
+            self._clear_resizing_state()
             return
 
-        if self.moving_text_idx is not None:
-            self.moving_text_idx = None
-            self.move_last_orig = None
-            self.move_pushed_undo = False
-            return
-
-        if self.moving_rect_idx is not None:
-            self.moving_rect_idx = None
-            self.move_last_orig = None
-            self.move_pushed_undo = False
+        if (
+                self.moving_box_idx is not None
+                or self.moving_arrow_idx is not None
+                or self.moving_text_idx is not None
+                or self.moving_rect_idx is not None
+        ):
+            self._clear_moving_state()
             return
 
         if not self.drag_start or event is None:
@@ -1944,16 +2441,32 @@ class PrivacyEditorWindow:
         x1 = max(0, min(self.disp_w, event.x))
         y1 = max(0, min(self.disp_h, event.y))
         self.drag_start = None
-
-        if self.temp_shape_id:
-            self.canvas.delete(self.temp_shape_id)
-            self.temp_shape_id = None
-        if self.temp_arrow_id:
-            self.canvas.delete(self.temp_arrow_id)
-            self.temp_arrow_id = None
+        self._clear_temp_shapes()
 
         ox1, oy1 = self._to_orig_coords(x0, y0)
         ox2, oy2 = self._to_orig_coords(x1, y1)
+
+        if self.active_tool == "box":
+            left, right = sorted((ox1, ox2))
+            top, bottom = sorted((oy1, oy2))
+            if right - left >= 5 and bottom - top >= 5:
+                box_color = self.mask_color_var.get() if self.mask_color_var.get() != DEFAULT_MASK_COLOR else "#EF4444"
+                base_w = max(2, min(8, int(round(max(self.original_image.width, self.original_image.height) * 0.003))))
+                self._push_undo()
+                self.boxes.append(
+                    BoxAnnotation(
+                        x1=left,
+                        y1=top,
+                        x2=right,
+                        y2=bottom,
+                        color=box_color,
+                        width=base_w,
+                    )
+                )
+                self._clear_selection()
+                self.selected_box_idx = len(self.boxes) - 1
+                self._render(force_image=True)
+            return
 
         if self.active_tool == "arrow":
             if math.hypot(ox2 - ox1, oy2 - oy1) >= 8:
@@ -1970,9 +2483,8 @@ class PrivacyEditorWindow:
                         width=base_w,
                     )
                 )
+                self._clear_selection()
                 self.selected_arrow_idx = len(self.arrows) - 1
-                self.selected_idx = None
-                self.selected_text_idx = None
                 self._render(force_image=True)
             return
 
@@ -1980,10 +2492,45 @@ class PrivacyEditorWindow:
         if right - left >= 5 and bottom - top >= 5:
             self._push_undo()
             self.rects.append((left, top, right, bottom))
+            self._clear_selection()
             self.selected_idx = len(self.rects) - 1
-            self.selected_text_idx = None
-            self.selected_arrow_idx = None
             self._render(force_image=True)
+
+    def _draw_text_annotations_on_image(
+            self,
+            image: Image.Image,
+            annotations: List[TextAnnotation],
+            coord_scale: float = 1.0,
+    ) -> Image.Image:
+        if not annotations:
+            return image
+        out = image.copy()
+        draw = ImageDraw.Draw(out)
+        for item in annotations:
+            fsize = max(10, int(round(item.font_size * coord_scale)))
+            font = _load_font_cached(fsize, bold=True)
+            cw = item.custom_w * coord_scale if item.custom_w is not None else None
+            ch = item.custom_h * coord_scale if item.custom_h is not None else None
+            bx1, by1, bx2, by2, tx, ty, lines, step_y = self._compute_text_box_and_pos(
+                item.x * coord_scale,
+                item.y * coord_scale,
+                item.text,
+                fsize,
+                custom_w=cw,
+                custom_h=ch,
+            )
+            pad = self._text_padding(fsize)
+            draw.rounded_rectangle(
+                [bx1, by1, bx2, by2],
+                radius=max(6, int(round(pad * 0.75))),
+                fill="#FFFFFF",
+                outline=item.color,
+                width=max(1, int(round(1.5 * coord_scale)) if coord_scale else 1),
+            )
+            for idx_line, ln in enumerate(lines):
+                if ln:
+                    draw.text((tx, ty + idx_line * step_y), ln, fill=item.color, font=font)
+        return out
 
     def _get_processed_original(self) -> Image.Image:
         masked = _apply_shaped_masks(
@@ -1993,10 +2540,12 @@ class PrivacyEditorWindow:
             color_hex=self.mask_color_var.get(),
             shape=self.mask_shape,
         )
-        with_arrows = _draw_arrows_on_image(masked, self.arrows, coord_scale=1.0)
-        return _draw_text_annotations_on_image(with_arrows, self.texts, coord_scale=1.0)
+        with_boxes = _draw_boxes_on_image(masked, self.boxes, coord_scale=1.0)
+        with_arrows = _draw_arrows_on_image(with_boxes, self.arrows, coord_scale=1.0)
+        return self._draw_text_annotations_on_image(with_arrows, self.texts, coord_scale=1.0)
 
     def _get_display_image(self, force_image: bool = False) -> Tuple[Image.Image, bool]:
+        box_key = tuple(b.as_key() for b in self.boxes)
         text_key = tuple(t.as_key() for t in self.texts)
         arrow_key = tuple(a.as_key() for a in self.arrows)
         cache_key = (
@@ -2004,6 +2553,7 @@ class PrivacyEditorWindow:
             self.mode_var.get(),
             self.mask_color_var.get(),
             tuple(self.rects),
+            box_key,
             text_key,
             arrow_key,
             self.disp_w,
@@ -2026,8 +2576,9 @@ class PrivacyEditorWindow:
                 shape=self.mask_shape,
             )
 
-        with_arrows = _draw_arrows_on_image(masked, self.arrows, coord_scale=self.scale)
-        result = _draw_text_annotations_on_image(with_arrows, self.texts, coord_scale=self.scale)
+        with_boxes = _draw_boxes_on_image(masked, self.boxes, coord_scale=self.scale)
+        with_arrows = _draw_arrows_on_image(with_boxes, self.arrows, coord_scale=self.scale)
+        result = self._draw_text_annotations_on_image(with_arrows, self.texts, coord_scale=self.scale)
         self._rendered_img_cache_key = cache_key
         self._cached_display_pil = result
         return result, True
@@ -2064,6 +2615,20 @@ class PrivacyEditorWindow:
         self._close_icons.append(icon)
         self.canvas.create_image(bx1, by1, anchor=tk.NW, image=icon, tags="mask_overlay")
 
+    def _draw_corner_handles(self, dx1: float, dy1: float, dx2: float, dy2: float) -> None:
+        corners = self._rect_corners(dx1, dy1, dx2, dy2)
+        for hx, hy in corners.values():
+            self.canvas.create_rectangle(
+                hx - HANDLE_HALF_SIZE,
+                hy - HANDLE_HALF_SIZE,
+                hx + HANDLE_HALF_SIZE,
+                hy + HANDLE_HALF_SIZE,
+                fill="#FFFFFF",
+                outline=self.SELECTED_BOX_COLOR,
+                width=2,
+                tags="mask_overlay",
+            )
+
     def _redraw_overlays_only(self) -> None:
         self.canvas.delete("mask_overlay")
         self._close_icons.clear()
@@ -2079,16 +2644,23 @@ class PrivacyEditorWindow:
                 if btn_bounds is not None:
                     self._draw_close_button(*btn_bounds, hover=(idx == self.hover_close_idx))
 
+        if self.selected_box_idx is not None and 0 <= self.selected_box_idx < len(self.boxes):
+            b = self.boxes[self.selected_box_idx]
+            dx1, dy1, dx2, dy2 = self._get_box_disp_bounds(b)
+            self.canvas.create_rectangle(
+                dx1 - 2, dy1 - 2, dx2 + 2, dy2 + 2,
+                outline=self.SELECTED_BOX_COLOR, width=2, dash=(4, 2), tags="mask_overlay"
+            )
+            self._draw_corner_handles(dx1, dy1, dx2, dy2)
+
         if self.selected_text_idx is not None and 0 <= self.selected_text_idx < len(self.texts):
             item = self.texts[self.selected_text_idx]
-            ox1, oy1, ox2, oy2 = _get_text_bounds_orig(item)
-            dx1 = int(round(ox1 * self.scale)) - 3
-            dy1 = int(round(oy1 * self.scale)) - 3
-            dx2 = int(round(ox2 * self.scale)) + 3
-            dy2 = int(round(oy2 * self.scale)) + 3
+            dx1, dy1, dx2, dy2 = self._get_text_disp_bounds(item)
             self.canvas.create_rectangle(
-                dx1, dy1, dx2, dy2, outline=self.SELECTED_BOX_COLOR, width=2, tags="mask_overlay"
+                dx1 - 3, dy1 - 3, dx2 + 3, dy2 + 3,
+                outline=self.SELECTED_BOX_COLOR, width=2, tags="mask_overlay"
             )
+            self._draw_corner_handles(dx1 - 3, dy1 - 3, dx2 + 3, dy2 + 3)
 
         if self.selected_arrow_idx is not None and 0 <= self.selected_arrow_idx < len(self.arrows):
             arr = self.arrows[self.selected_arrow_idx]
@@ -2106,7 +2678,7 @@ class PrivacyEditorWindow:
             )
 
     def _render(self, force_image: bool = False) -> None:
-        total_items = len(self.rects) + len(self.texts) + len(self.arrows)
+        total_items = len(self.rects) + len(self.boxes) + len(self.texts) + len(self.arrows)
         self.count_badge.set_text(f"已打码 {total_items} 处")
 
         display_img, rebuilt = self._get_display_image(force_image=force_image)
