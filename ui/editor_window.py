@@ -2132,6 +2132,53 @@ class PrivacyEditorWindow:
             return None
         return bx1, by1, bx2, by2
 
+    @staticmethod
+    def _rects_overlap(
+            a: Tuple[float, float, float, float],
+            b: Tuple[float, float, float, float],
+    ) -> bool:
+        ax1, ay1, ax2, ay2 = a
+        bx1, by1, bx2, by2 = b
+        return not (ax2 <= bx1 or ax1 >= bx2 or ay2 <= by1 or ay1 >= by2)
+
+    def _is_close_button_occluded_by_upper(
+            self,
+            idx: int,
+            btn_bounds: Tuple[int, int, int, int],
+            drawn_upper_btns: List[Tuple[int, int, int, int]],
+    ) -> bool:
+        bx1, by1, bx2, by2 = btn_bounds
+        btn_box = (float(bx1), float(by1), float(bx2), float(by2))
+
+        for upper_btn in drawn_upper_btns:
+            ux1, uy1, ux2, uy2 = upper_btn
+            if self._rects_overlap(btn_box, (float(ux1), float(uy1), float(ux2), float(uy2))):
+                return True
+
+        for upper_idx in range(idx + 1, len(self.rects)):
+            udx1, udy1, udx2, udy2 = self._get_disp_rect_bounds(self.rects[upper_idx])
+            if udx2 <= udx1 or udy2 <= udy1:
+                continue
+            if self.mask_shape in ("ellipse", "circle"):
+                cx = (udx1 + udx2) / 2.0
+                cy = (udy1 + udy2) / 2.0
+                rx = max(1.0, (udx2 - udx1) / 2.0)
+                ry = max(1.0, (udy2 - udy1) / 2.0)
+                sample_pts = [
+                    (bx1, by1),
+                    (bx2, by1),
+                    (bx1, by2),
+                    (bx2, by2),
+                    ((bx1 + bx2) / 2.0, (by1 + by2) / 2.0),
+                ]
+                if any(((px - cx) / rx) ** 2 + ((py - cy) / ry) ** 2 <= 1.0 for px, py in sample_pts):
+                    return True
+            else:
+                if self._rects_overlap(btn_box, (float(udx1), float(udy1), float(udx2), float(udy2))):
+                    return True
+
+        return False
+
     def _find_clicked_close_button_index(self, cx: int, cy: int) -> int:
         for idx in range(len(self.rects) - 1, -1, -1):
             dx1, dy1, dx2, dy2 = self._get_disp_rect_bounds(self.rects[idx])
@@ -2897,12 +2944,18 @@ class PrivacyEditorWindow:
         self.canvas.delete("mask_overlay")
         self._close_icons.clear()
 
-        # 打码区域默认无外部线框，仅保留可点击删除的叉号徽标
-        for idx, rect in enumerate(self.rects):
+        # 打码区域默认无外部线框，仅保留未被上层遮挡且可点击删除的叉号徽标
+        drawn_upper_btns: List[Tuple[int, int, int, int]] = []
+        for idx in range(len(self.rects) - 1, -1, -1):
+            rect = self.rects[idx]
             dx1, dy1, dx2, dy2 = self._get_disp_rect_bounds(rect)
             btn_bounds = self._get_close_button_bounds(dx1, dy1, dx2, dy2)
-            if btn_bounds is not None:
-                self._draw_close_button(*btn_bounds, hover=(idx == self.hover_close_idx))
+            if btn_bounds is None:
+                continue
+            if self._is_close_button_occluded_by_upper(idx, btn_bounds, drawn_upper_btns):
+                continue
+            self._draw_close_button(*btn_bounds, hover=(idx == self.hover_close_idx))
+            drawn_upper_btns.append(btn_bounds)
 
         if self.selected_box_idx is not None and 0 <= self.selected_box_idx < len(self.boxes):
             b = self.boxes[self.selected_box_idx]
