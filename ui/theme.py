@@ -47,7 +47,7 @@ WARM_VIBRANT_THEME = EditorTheme(
     box_color="#EF4444",
     selected_box_color="#F97316",
     buttons={
-        # 左侧绘图工具：红橙 / 亮蓝 / 翠绿 / 明黄，高亮饱和且彼此区分明确
+        # 左侧绘图工具：红橙 / 亮蓝 / 翠绿 / 深金黄（白字白图标），高亮饱和且彼此区分明确
         "mask": ButtonPalette(
             bg="#FF7A59",
             hover="#FF5E36",
@@ -73,12 +73,12 @@ WARM_VIBRANT_THEME = EditorTheme(
             border="#047857",
         ),
         "arrow": ButtonPalette(
-            bg="#FFB800",
-            hover="#FFA000",
-            active="#E68A00",
-            fg="#231900",
-            active_fg="#231900",
-            border="#CC7A00",
+            bg="#E69500",
+            hover="#CC8400",
+            active="#B37300",
+            fg="#FFFFFF",
+            active_fg="#FFFFFF",
+            border="#996200",
         ),
         # 状态徽章：浅暖底 + 深棕字，作为只读属性提示不喧宾夺主
         "badge": ButtonPalette(

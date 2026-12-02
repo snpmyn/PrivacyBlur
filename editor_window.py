@@ -162,13 +162,15 @@ class PrivacyEditorWindow:
             source_image: Image.Image,
             detector: Optional[PrivacyDetector] = None,
             theme: EditorTheme = DEFAULT_THEME,
+            has_image: bool = True,
     ) -> None:
         self.root = root
         self.theme = theme
-        self.root.title("隐私打码小工具 · 本地离线处理")
+        self.root.title("隐私打码工具 · 本地离线处理")
         self.root.configure(bg=self.theme.bg_app)
 
         self.original_image = source_image.convert("RGB")
+        self.has_image: bool = bool(has_image)
         self.detector = detector
 
         prefs = _load_prefs()
@@ -241,11 +243,19 @@ class PrivacyEditorWindow:
         self._bind_shortcuts()
         self._sync_status_badges()
         self._sync_tool_buttons()
+        self._sync_image_availability_state()
         self._recompute_display_geometry(avail_w=1120, avail_h=700)
         self._render(force_image=True)
 
-        if self.auto_ocr_enabled:
+        if self.has_image and self.auto_ocr_enabled:
             self._start_ocr_detection()
+
+    def _sync_image_availability_state(self) -> None:
+        if self._is_closed:
+            return
+        enabled = self.has_image and not self._ocr_running
+        self.ocr_btn.set_disabled(not enabled)
+        self.copy_btn.set_disabled(not enabled)
 
     def _on_root_destroy(self, event: Any = None) -> None:
         if event is not None and event.widget is not self.root:
@@ -284,6 +294,7 @@ class PrivacyEditorWindow:
             self._render(force_image=True)
         else:
             self._center_canvas_in_wrap()
+            self._redraw_overlays_only()
 
     def _center_canvas_in_wrap(self) -> None:
         self.canvas.place(relx=0.5, rely=0.5, anchor=tk.CENTER, width=self.disp_w, height=self.disp_h)
@@ -615,7 +626,7 @@ class PrivacyEditorWindow:
         self._sync_status_badges()
         self._render(force_image=True)
 
-        if self.auto_ocr_enabled and not prev_auto_ocr and not self.rects:
+        if self.has_image and self.auto_ocr_enabled and not prev_auto_ocr and not self.rects:
             self._start_ocr_detection()
 
     def _sync_status_badges(self) -> None:
@@ -683,7 +694,7 @@ class PrivacyEditorWindow:
         self._render(force_image=True)
 
     def _on_enter_shortcut(self, _event: Any = None) -> None:
-        if not self._ocr_running:
+        if not self._ocr_running and self.has_image:
             self._copy_and_close()
 
     def _on_escape_shortcut(self, _event: Any = None) -> None:
@@ -713,6 +724,8 @@ class PrivacyEditorWindow:
     def _set_ocr_lock_state(self, locked: bool) -> None:
         for btn in self._locked_buttons:
             btn.set_disabled(locked)
+        if not locked:
+            self._sync_image_availability_state()
         if locked:
             self.drag_start = None
             self._clear_moving_state()
@@ -754,17 +767,17 @@ class PrivacyEditorWindow:
         if not self._is_closed:
             try:
                 self.ocr_btn.set_active(False)
-                self.ocr_btn.set_disabled(False)
                 self.ocr_btn.set_text("一键 OCR 打码")
+                self._sync_image_availability_state()
             except tk.TclError:
                 pass
 
     def _on_manual_ocr_click(self) -> None:
-        if not self._ocr_running:
+        if self.has_image and not self._ocr_running:
             self._start_ocr_detection()
 
     def _start_ocr_detection(self) -> None:
-        if self._is_closed or self._ocr_running:
+        if self._is_closed or self._ocr_running or not self.has_image:
             return
         self._detect_seq += 1
         seq = self._detect_seq
@@ -774,9 +787,10 @@ class PrivacyEditorWindow:
         self._start_ocr_button_animation()
         threading.Thread(target=self._detect_worker, args=(seq, snapshot_img), daemon=True).start()
 
-    def _load_source_image(self, image: Image.Image) -> None:
+    def _load_source_image(self, image: Image.Image, has_image: bool = True) -> None:
         self._detect_seq += 1
         self._ocr_running = False
+        self.has_image = bool(has_image)
         self._stop_ocr_button_animation()
         self._set_ocr_lock_state(False)
 
@@ -802,7 +816,7 @@ class PrivacyEditorWindow:
         self._recompute_display_geometry(avail_w=avail_w, avail_h=avail_h)
         self._render(force_image=True)
 
-        if self.auto_ocr_enabled:
+        if self.has_image and self.auto_ocr_enabled:
             self._start_ocr_detection()
 
     def _capture_new_region(self) -> None:
@@ -810,7 +824,7 @@ class PrivacyEditorWindow:
             return
         captured = capture_screen_region(self.root, hide_window=self.root)
         if captured is not None and not self._is_closed:
-            self._load_source_image(captured)
+            self._load_source_image(captured, has_image=True)
 
     def _select_local_image(self) -> None:
         if self._is_closed or self._ocr_running:
@@ -834,7 +848,7 @@ class PrivacyEditorWindow:
             logger.warning("Failed to open local image (%s): %s", file_path, exc)
             messagebox.showerror("打开失败", "无法读取所选图片文件，请选择有效的图片。", parent=self.root)
             return
-        self._load_source_image(loaded)
+        self._load_source_image(loaded, has_image=True)
 
     def _place_text_at(self, tx: int, ty: int) -> None:
         if self._ocr_running:
@@ -1604,9 +1618,32 @@ class PrivacyEditorWindow:
                 tags="mask_overlay",
             )
 
+    def _draw_empty_canvas_hint(self) -> None:
+        if self.has_image:
+            return
+        cx = max(120, self.disp_w // 2)
+        cy = max(80, self.disp_h // 2)
+        self.canvas.create_text(
+            cx,
+            cy - 14,
+            text="当前未载入图片",
+            fill="#F8FAFC",
+            font=("Microsoft YaHei", 15, "bold"),
+            tags="mask_overlay",
+        )
+        self.canvas.create_text(
+            cx,
+            cy + 16,
+            text="点击上方「截图」框选屏幕，或点击「选择」打开本地图片",
+            fill="#94A3B8",
+            font=("Microsoft YaHei", 11),
+            tags="mask_overlay",
+        )
+
     def _redraw_overlays_only(self) -> None:
         self.canvas.delete("mask_overlay")
         self._close_icons.clear()
+        self._draw_empty_canvas_hint()
 
         drawn_upper_btns: List[Tuple[int, int, int, int]] = []
         for idx in range(len(self.rects) - 1, -1, -1):
@@ -1641,6 +1678,8 @@ class PrivacyEditorWindow:
                     outline=self.theme.selected_box_color, fill="#FFFFFF", width=2, tags="mask_overlay"
                 )
 
+        self.canvas.tag_raise("mask_overlay")
+
     def _render(self, force_image: bool = False) -> None:
         total_items = len(self.rects) + len(self.boxes) + len(self.texts) + len(self.arrows)
         self.count_badge.set_text(f"已标注 {total_items} 处")
@@ -1656,7 +1695,7 @@ class PrivacyEditorWindow:
         self._redraw_overlays_only()
 
     def _copy_and_close(self) -> None:
-        if self._ocr_running:
+        if self._ocr_running or not self.has_image:
             return
         final_img = self._get_processed_original()
         try:

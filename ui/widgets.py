@@ -142,13 +142,15 @@ def _render_pill_rgba_cached(
         border_width: int = 1,
         icon_name: Optional[str] = None,
         icon_size: int = 16,
+        is_active: bool = False,
         scale: int = 2,
 ) -> Image.Image:
     w_hi, h_hi, r_hi = width * scale, height * scale, radius * scale
     img = Image.new("RGBA", (w_hi, h_hi), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    outline_w = max(1, int(round(border_width * scale))) if border_color else 0
+    eff_border_w = border_width + (1 if is_active else 0)
+    outline_w = max(1, int(round(eff_border_w * scale))) if border_color else 0
     draw.rounded_rectangle(
         [0, 0, w_hi - 1, h_hi - 1],
         radius=r_hi,
@@ -156,6 +158,16 @@ def _render_pill_rgba_cached(
         outline=border_color,
         width=outline_w,
     )
+
+    if is_active:
+        inset = max(3, int(round(3.5 * scale)))
+        inner_r = max(1, r_hi - inset)
+        draw.rounded_rectangle(
+            [inset, inset, w_hi - 1 - inset, h_hi - 1 - inset],
+            radius=inner_r,
+            outline=(255, 255, 255, 195),
+            width=max(1, int(round(1.4 * scale))),
+        )
 
     if icon_name:
         glyph_img = _render_tool_glyph_cached(glyph=icon_name, size=icon_size, fg_color=text_color)
@@ -361,7 +373,7 @@ class RoundedPillButton(tk.Label):
         if self._is_active and self.active_rgba is not None:
             bg = self.active_rgba
             fg = self.active_fg_rgba
-            border = None
+            border = self.border_rgba if self.border_rgba is not None else (255, 255, 255, 230)
         elif self._is_hovered and not self._is_disabled:
             bg = self.hover_rgba
             fg = self.fg_rgba
@@ -387,6 +399,7 @@ class RoundedPillButton(tk.Label):
             border_width=self.border_width,
             icon_name=self.icon_name,
             icon_size=self.icon_size,
+            is_active=self._is_active,
         )
         photo = ImageTk.PhotoImage(rgba_img)
         self._photo = photo

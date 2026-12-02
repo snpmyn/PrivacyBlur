@@ -1,7 +1,6 @@
 import ctypes
 import sys
 import tkinter as tk
-import tkinter.filedialog as filedialog
 import tkinter.messagebox as messagebox
 from ctypes import wintypes
 from typing import Optional, Tuple
@@ -10,7 +9,6 @@ from PIL import Image
 
 from core.clipboard_win import get_image_from_clipboard
 from core.ocr_detector import PrivacyDetector
-from core.screen_capture import capture_screen_region
 from editor_window import PrivacyEditorWindow
 
 SPI_GETWORKAREA = 0x0030
@@ -66,45 +64,26 @@ def _get_work_area(root: tk.Tk) -> Tuple[int, int, int, int]:
     return 0, 0, root.winfo_screenwidth(), root.winfo_screenheight()
 
 
-def load_source_image(root: tk.Tk, arg_path: Optional[str]) -> Optional[Image.Image]:
-    """优先读取命令行图片路径；否则读取剪贴板图片；若无则提供截图或本地选图"""
+def _create_empty_canvas_image(size: Tuple[int, int] = (960, 600)) -> Image.Image:
+    """剪贴板与命令行均无图片时，生成空白底图直接进入主界面"""
+    return Image.new("RGB", size, "#1E293B")
+
+
+def load_source_image(arg_path: Optional[str]) -> Optional[Tuple[Image.Image, bool]]:
+    """优先读取命令行图片路径；否则读取剪贴板图片；无图时返回空白底图与 has_image=False"""
     if arg_path:
         try:
             with Image.open(arg_path) as img:
-                return img.convert("RGB")
+                return img.convert("RGB"), True
         except (OSError, ValueError) as exc:
             messagebox.showerror("打开失败", f"无法读取图片：{exc}")
             return None
 
     clip_img = get_image_from_clipboard()
     if clip_img is not None:
-        return clip_img
+        return clip_img, True
 
-    capture_now = messagebox.askyesno(
-        "剪贴板中没有图片",
-        "当前剪贴板里没有检测到图片\n\n是否现在框选屏幕截图进行打码？",
-    )
-    if capture_now:
-        captured = capture_screen_region(root)
-        if captured is not None:
-            return captured
-
-    file_path = filedialog.askopenfilename(
-        title="未检测到截图，请选择本地图片（取消则退出）",
-        filetypes=[
-            ("图片文件", "*.png *.jpg *.jpeg *.webp *.bmp"),
-            ("所有文件", "*.*"),
-        ],
-    )
-    if not file_path:
-        return None
-
-    try:
-        with Image.open(file_path) as img:
-            return img.convert("RGB")
-    except (OSError, ValueError) as exc:
-        messagebox.showerror("打开失败", f"无法读取图片：{exc}")
-        return None
+    return _create_empty_canvas_image(), False
 
 
 def _center_window_with_fixed_width(root: tk.Tk) -> None:
@@ -127,14 +106,15 @@ def main() -> None:
     root.withdraw()
 
     img_arg = sys.argv[1] if len(sys.argv) > 1 else None
-    source_image = load_source_image(root, img_arg)
+    loaded = load_source_image(img_arg)
 
-    if source_image is None:
+    if loaded is None:
         root.destroy()
         return
 
+    source_image, has_image = loaded
     detector = PrivacyDetector()
-    PrivacyEditorWindow(root, source_image, detector=detector)
+    PrivacyEditorWindow(root, source_image, detector=detector, has_image=has_image)
 
     _center_window_with_fixed_width(root)
     root.deiconify()
