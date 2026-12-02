@@ -48,7 +48,7 @@ def load_source_image(arg_path: Optional[str]) -> Optional[Image.Image]:
 
     pick = messagebox.askyesno(
         "剪贴板中没有图片",
-        "当前剪贴板里没有检测到图片。\n\n是否从本地选择一个图片文件进行打码？",
+        "当前剪贴板里没有检测到图片\n\n是否从本地选择一个图片文件进行打码？",
     )
     if not pick:
         return None
