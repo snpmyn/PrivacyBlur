@@ -8,7 +8,6 @@ from typing import Optional, Tuple
 from PIL import Image
 
 from core.clipboard_win import get_image_from_clipboard
-from core.ocr_detector import PrivacyDetector
 from ui.editor_window import PrivacyEditorWindow
 
 SPI_GETWORKAREA = 0x0030
@@ -124,8 +123,8 @@ def main() -> None:
         root.destroy()
         return
 
-    detector = PrivacyDetector()
-    PrivacyEditorWindow(root, source_image, detector=detector)
+    # 延后 OCR 模型初始化到后台线程，先完成窗口居中与首帧显示
+    PrivacyEditorWindow(root, source_image, detector=None)
 
     # 先完成控件布局、居中计算与首帧渲染，再显示完整窗口
     _center_window_with_fixed_width(root)

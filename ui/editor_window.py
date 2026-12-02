@@ -1,4 +1,5 @@
 import threading
+import time
 import tkinter as tk
 from functools import lru_cache, partial
 from tkinter import messagebox
@@ -213,12 +214,36 @@ class PrivacyEditorWindow:
         self.tk_img: Optional[ImageTk.PhotoImage] = None
         self.mode_buttons: dict[str, RoundedPillButton] = {}
 
+        self._status_message: Optional[str] = None
+        self._progress_ratio: float = 0.0
+        self._indeterminate_progress: bool = False
+        self._anim_after_id: Optional[str] = None
+        self._is_closed: bool = False
+
+        self.root.bind("<Destroy>", self._on_root_destroy, add="+")
+
         self._build_ui()
         self._bind_shortcuts()
         self._sync_mode_buttons()
         self._render()
 
+        self._show_center_progress(
+            message="正在加载 OCR 模型并识别敏感信息…",
+            progress=0.15,
+            indeterminate=True,
+        )
         threading.Thread(target=self._detect_worker, daemon=True).start()
+
+    def _on_root_destroy(self, event: Any = None) -> None:
+        if event is not None and event.widget is not self.root:
+            return
+        self._is_closed = True
+        if self._anim_after_id is not None:
+            try:
+                self.root.after_cancel(self._anim_after_id)
+            except tk.TclError:
+                pass
+            self._anim_after_id = None
 
     def _build_ui(self) -> None:
         toolbar_wrap = tk.Frame(self.root, bg=self.BG_APP, padx=16, pady=12)
@@ -383,6 +408,127 @@ class PrivacyEditorWindow:
         self.root.bind("<Control-z>", lambda _e: self._undo())
         self.root.bind("<Control-Z>", lambda _e: self._undo())
 
+    def _show_center_progress(
+            self,
+            message: str,
+            progress: float = 0.0,
+            indeterminate: bool = True,
+    ) -> None:
+        if self._is_closed:
+            return
+        self._status_message = message
+        self._progress_ratio = max(0.0, min(1.0, progress))
+        self._indeterminate_progress = indeterminate
+        self._draw_center_overlay()
+        if indeterminate and self._anim_after_id is None:
+            self._schedule_progress_tick()
+
+    def _hide_center_progress(self) -> None:
+        self._status_message = None
+        self._indeterminate_progress = False
+        if self._anim_after_id is not None:
+            try:
+                self.root.after_cancel(self._anim_after_id)
+            except tk.TclError:
+                pass
+            self._anim_after_id = None
+        self.canvas.delete("status_overlay")
+
+    def _schedule_progress_tick(self) -> None:
+        if self._is_closed or not self._indeterminate_progress or not self._status_message:
+            self._anim_after_id = None
+            return
+        try:
+            self._anim_after_id = self.root.after(70, self._on_progress_tick)
+        except tk.TclError:
+            self._anim_after_id = None
+
+    def _on_progress_tick(self) -> None:
+        self._anim_after_id = None
+        if self._is_closed or not self._indeterminate_progress or not self._status_message:
+            return
+        self._progress_ratio = (self._progress_ratio + 0.045) % 1.0
+        self._draw_center_overlay()
+        self._schedule_progress_tick()
+
+    def _draw_center_overlay(self) -> None:
+        self.canvas.delete("status_overlay")
+        if not self._status_message:
+            return
+
+        cx = self.disp_w // 2
+        cy = self.disp_h // 2
+        card_w = min(340, max(220, self.disp_w - 40))
+        card_h = 78
+
+        x1 = cx - card_w // 2
+        y1 = cy - card_h // 2
+        x2 = cx + card_w // 2
+        y2 = cy + card_h // 2
+
+        self.canvas.create_rectangle(
+            x1,
+            y1,
+            x2,
+            y2,
+            fill="#FFFFFF",
+            outline="#CBD5E1",
+            width=1,
+            tags="status_overlay",
+        )
+        self.canvas.create_text(
+            cx,
+            y1 + 26,
+            text=self._status_message,
+            fill=self.TEXT_PRIMARY,
+            font=("Microsoft YaHei", 10, "bold"),
+            tags="status_overlay",
+        )
+
+        bar_x1 = x1 + 24
+        bar_x2 = x2 - 24
+        bar_y1 = y1 + 48
+        bar_y2 = bar_y1 + 8
+        bar_len = max(10, bar_x2 - bar_x1)
+
+        self.canvas.create_rectangle(
+            bar_x1,
+            bar_y1,
+            bar_x2,
+            bar_y2,
+            fill="#E2E8F0",
+            outline="",
+            tags="status_overlay",
+        )
+
+        if self._indeterminate_progress:
+            seg_w = max(36, int(bar_len * 0.28))
+            offset = int(self._progress_ratio * (bar_len + seg_w)) - seg_w
+            fill_x1 = max(bar_x1, bar_x1 + offset)
+            fill_x2 = min(bar_x2, bar_x1 + offset + seg_w)
+            if fill_x2 > fill_x1:
+                self.canvas.create_rectangle(
+                    fill_x1,
+                    bar_y1,
+                    fill_x2,
+                    bar_y2,
+                    fill=self.ACCENT,
+                    outline="",
+                    tags="status_overlay",
+                )
+        else:
+            fill_x2 = bar_x1 + int(bar_len * self._progress_ratio)
+            if fill_x2 > bar_x1:
+                self.canvas.create_rectangle(
+                    bar_x1,
+                    bar_y1,
+                    fill_x2,
+                    bar_y2,
+                    fill=self.ACCENT,
+                    outline="",
+                    tags="status_overlay",
+                )
+
     def _set_mode(self, mode: str) -> None:
         self.mode_var.set(mode)
         self._sync_mode_buttons()
@@ -400,18 +546,23 @@ class PrivacyEditorWindow:
         self._render()
 
     def _detect_worker(self) -> None:
+        if self._is_closed:
+            return
         detector = self.detector or PrivacyDetector()
+        if self._is_closed:
+            return
         detected: List[BoxWithLabel] = detector.detect(self.original_image)
         new_rects = [(x1, y1, x2, y2) for (x1, y1, x2, y2, _) in detected]
         try:
-            if self.root.winfo_exists():
+            if not self._is_closed and self.root.winfo_exists():
                 self.root.after(0, partial(self._apply_detected_rects, new_rects))
         except tk.TclError:
             pass
 
     def _apply_detected_rects(self, detected_rects: List[Rect]) -> None:
-        if not self.root.winfo_exists():
+        if self._is_closed or not self.root.winfo_exists():
             return
+        self._hide_center_progress()
         self.rects = detected_rects
         self._render()
 
@@ -556,6 +707,7 @@ class PrivacyEditorWindow:
     def _render(self) -> None:
         self.count_badge.set_text(f"已打码 {len(self.rects)} 处")
 
+        t_start = time.perf_counter()
         display_img = self._get_display_image()
         self.tk_img = ImageTk.PhotoImage(display_img)
 
@@ -569,6 +721,21 @@ class PrivacyEditorWindow:
                 dx2 = int(max(x1, x2) * self.scale)
                 dy2 = int(max(y1, y2) * self.scale)
                 self._draw_rounded_canvas_rect(dx1, dy1, dx2, dy2, r=6, color=self.BOX_COLOR)
+
+        if self._status_message:
+            self._draw_center_overlay()
+
+        elapsed_ms = (time.perf_counter() - t_start) * 1000
+        if elapsed_ms > 250 and not self._status_message:
+            self._show_center_progress(
+                message=f"图片渲染完成（{elapsed_ms:.0f} ms）",
+                progress=1.0,
+                indeterminate=False,
+            )
+            try:
+                self.root.after(600, self._hide_center_progress)
+            except tk.TclError:
+                pass
 
     def _copy_and_close(self) -> None:
         final_img = self._get_processed_original()
