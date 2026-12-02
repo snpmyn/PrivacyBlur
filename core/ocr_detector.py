@@ -10,6 +10,10 @@ BoxInfo = Tuple[int, int, int, int, str]
 Points = List[List[float]]
 
 
+def _normalize_card_digits(raw: str) -> str:
+    return re.sub(r"[\s\-—.]", "", raw)
+
+
 def _passes_luhn(digits: str) -> bool:
     """校验银行卡号等数字串是否符合 Luhn 算法"""
     if not digits.isdigit() or not (16 <= len(digits) <= 19):
@@ -49,13 +53,13 @@ class PrivacyDetector:
                 r"(?<![0-9A-Z])[0-9A-HJ-NP-RTUWXY]{2}\d{6}[0-9A-HJ-NP-RTUWXY]{10}(?![0-9A-Z])"
             ),
         }
-        self.card_pattern = re.compile(r"(?<!\d)\d{16,19}(?!\d)")
+        self.card_pattern = re.compile(r"(?<!\d)(?:\d[\s\-—.]?){15,18}\d(?!\d)")
         self.card_context_keywords = ("卡号", "银行", "储蓄", "借记", "信用", "账户", "尾号")
 
         self.address_keywords = (
             "省", "市", "区", "县", "镇", "乡", "村",
             "路", "街", "巷", "胡同", "大道", "小区", "花园", "广场", "大厦", "苑",
-            "幢", "栋", "单元", "号楼", "室", "户",
+            "幢", "栋", "单元", "号楼", "号", "室", "户",
         )
         self.address_prefix_keywords = ("地址", "住址", "收货", "配送", "详址")
         self.number_pattern = re.compile(r"\d+")
@@ -70,7 +74,7 @@ class PrivacyDetector:
                 return label
 
         for match in self.card_pattern.finditer(clean_text):
-            digits = match.group(0)
+            digits = _normalize_card_digits(match.group(0))
             if _passes_luhn(digits):
                 if any(k in clean_text for k in ("订单", "快递", "单号", "运单")):
                     continue
@@ -86,6 +90,37 @@ class PrivacyDetector:
             return "疑似地址"
 
         return ""
+
+    def _line_matches_label_or_feature(self, line_text: str, label: str) -> bool:
+        """多行合并命中时，判断单行是否直接命中或携带该标签的特征"""
+        clean = line_text.strip()
+        if not clean:
+            return False
+        if self._is_sensitive(clean) == label:
+            return True
+
+        if label == "疑似地址":
+            return (
+                    any(pk in clean for pk in self.address_prefix_keywords)
+                    or any(kw in clean for kw in self.address_keywords)
+                    or bool(self.number_pattern.search(clean))
+            )
+
+        if label == "微信号/单号关键词":
+            return bool(
+                re.search(
+                    r"(微信号|订单号|快递单号|收货人|地址|住址|身份证|银行卡)",
+                    clean,
+                )
+            )
+
+        if label == "银行卡号":
+            digits = _normalize_card_digits(clean)
+            return any(k in clean for k in self.card_context_keywords) or (
+                    digits.isdigit() and 12 <= len(digits) <= 19
+            )
+
+        return False
 
     def _to_expanded_box(
             self, points: Points, width: int, height: int
@@ -139,7 +174,9 @@ class PrivacyDetector:
                 if box_info not in boxes:
                     boxes.append(box_info)
 
-        sorted_parsed = sorted(parsed, key=lambda entry: sum(p[1] for p in entry[0]) / max(1, len(entry[0])))
+        sorted_parsed = sorted(
+            parsed, key=lambda entry: sum(p[1] for p in entry[0]) / max(1, len(entry[0]))
+        )
         for i in range(len(sorted_parsed) - 1):
             pts_a, txt_a = sorted_parsed[i]
             pts_b, txt_b = sorted_parsed[i + 1]
@@ -147,10 +184,11 @@ class PrivacyDetector:
                 combined_text = f"{txt_a.strip()}{txt_b.strip()}"
                 label = self._is_sensitive(combined_text)
                 if label:
-                    for pts in (pts_a, pts_b):
-                        x1, y1, x2, y2 = self._to_expanded_box(pts, image.width, image.height)
-                        candidate: BoxInfo = (x1, y1, x2, y2, label)
-                        if candidate not in boxes:
-                            boxes.append(candidate)
+                    for pts, txt in ((pts_a, txt_a), (pts_b, txt_b)):
+                        if self._line_matches_label_or_feature(txt, label):
+                            x1, y1, x2, y2 = self._to_expanded_box(pts, image.width, image.height)
+                            candidate: BoxInfo = (x1, y1, x2, y2, label)
+                            if candidate not in boxes:
+                                boxes.append(candidate)
 
         return boxes

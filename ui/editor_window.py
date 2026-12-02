@@ -75,7 +75,7 @@ def _pick_contrasting_fg_hex(bg_hex: str) -> str:
         return "#FFFFFF"
     r, g, b = int(h[:2], 16), int(h[2:4], 16), int(h[4:6], 16)
     luminance = 0.299 * r + 0.587 * g + 0.114 * b
-    return "#0F172A" if luminance > 160 else "#FFFFFF"
+    return "#3B2F2F" if luminance > 160 else "#FFFFFF"
 
 
 def _load_prefs() -> Dict[str, Any]:
@@ -126,7 +126,7 @@ def _hex_to_rgba(hex_str: str, alpha: int = 255) -> RgbaColor:
 def _render_toolbar_divider_cached(
         height: int = 32,
         stroke_w: int = 2,
-        color: RgbaColor = (148, 163, 184, 255),
+        color: RgbaColor = (217, 189, 156, 255),
         scale: int = 4,
 ) -> ImageTk.PhotoImage:
     """超采样绘制两端圆角的竖向分隔线（高度与常规按钮一致）"""
@@ -498,16 +498,16 @@ class RoundedPillButton(tk.Label):
             width: int = 96,
             height: int = 34,
             radius: int = 17,
-            bg_hex: str = "#FFFFFF",
-            hover_hex: str = "#EDF2F7",
+            bg_hex: str = "#FFFDF9",
+            hover_hex: str = "#FFF3D6",
             active_hex: Optional[str] = None,
-            fg_hex: str = "#1F2937",
+            fg_hex: str = "#3B2F2F",
             active_fg_hex: Optional[str] = None,
-            border_hex: Optional[str] = "#E2E8F0",
+            border_hex: Optional[str] = "#E6CFA8",
             border_width: int = 1,
             font_size: int = 13,
             bold: bool = False,
-            parent_bg: str = "#F5F7FA",
+            parent_bg: str = "#FAF4EC",
             icon_name: Optional[str] = None,
             icon_size: int = 17,
     ) -> None:
@@ -637,7 +637,7 @@ class _SettingsDialog(tk.Toplevel):
     ) -> None:
         super().__init__(parent)
         self.title("打码设置")
-        self.configure(bg="#F8FAFC")
+        self.configure(bg="#FAF4EC")
         self.resizable(False, False)
         if isinstance(parent, tk.Wm):
             self.transient(parent)
@@ -652,16 +652,16 @@ class _SettingsDialog(tk.Toplevel):
 
         card = tk.Frame(
             self,
-            bg="#FFFFFF",
+            bg="#FFFDF9",
             padx=20,
             pady=18,
             highlightthickness=1,
-            highlightbackground="#E2E8F0",
+            highlightbackground="#F0E0C8",
         )
         card.pack(fill=tk.BOTH, expand=True, padx=14, pady=14)
 
         self._add_section_title(card, "打码形状")
-        shape_row = tk.Frame(card, bg="#FFFFFF")
+        shape_row = tk.Frame(card, bg="#FFFDF9")
         shape_row.pack(fill=tk.X, pady=(0, 12))
         for key, label in MASK_SHAPE_LABELS.items():
             tk.Radiobutton(
@@ -669,16 +669,16 @@ class _SettingsDialog(tk.Toplevel):
                 text=label,
                 variable=self._shape_var,
                 value=key,
-                bg="#FFFFFF",
-                fg="#1E293B",
-                selectcolor="#EFF6FF",
-                activebackground="#FFFFFF",
+                bg="#FFFDF9",
+                fg="#3B2F2F",
+                selectcolor="#FFF1D6",
+                activebackground="#FFFDF9",
                 font=("Microsoft YaHei", 10),
                 cursor="hand2",
             ).pack(side=tk.LEFT, padx=(0, 14))
 
         self._add_section_title(card, "打码方式")
-        mode_row = tk.Frame(card, bg="#FFFFFF")
+        mode_row = tk.Frame(card, bg="#FFFDF9")
         mode_row.pack(fill=tk.X, pady=(0, 12))
         for key, label in MASK_MODE_LABELS.items():
             tk.Radiobutton(
@@ -686,18 +686,18 @@ class _SettingsDialog(tk.Toplevel):
                 text=label,
                 variable=self._mode_var,
                 value=key,
-                bg="#FFFFFF",
-                fg="#1E293B",
-                selectcolor="#EFF6FF",
-                activebackground="#FFFFFF",
+                bg="#FFFDF9",
+                fg="#3B2F2F",
+                selectcolor="#FFF1D6",
+                activebackground="#FFFDF9",
                 font=("Microsoft YaHei", 10),
                 cursor="hand2",
                 command=self._sync_color_section_visibility,
             ).pack(side=tk.LEFT, padx=(0, 16))
 
-        self._color_section = tk.Frame(card, bg="#FFFFFF")
+        self._color_section = tk.Frame(card, bg="#FFFDF9")
         self._add_section_title(self._color_section, "打码颜色")
-        color_row = tk.Frame(self._color_section, bg="#FFFFFF")
+        color_row = tk.Frame(self._color_section, bg="#FFFDF9")
         color_row.pack(fill=tk.X, pady=(0, 6))
         for label, hex_val in MASK_COLOR_OPTIONS:
             tk.Radiobutton(
@@ -705,21 +705,21 @@ class _SettingsDialog(tk.Toplevel):
                 text=f"{label} ({hex_val})",
                 variable=self._color_var,
                 value=hex_val,
-                bg="#FFFFFF",
-                fg="#1E293B",
-                selectcolor="#EFF6FF",
-                activebackground="#FFFFFF",
+                bg="#FFFDF9",
+                fg="#3B2F2F",
+                selectcolor="#FFF1D6",
+                activebackground="#FFFDF9",
                 font=("Microsoft YaHei", 10),
                 cursor="hand2",
             ).pack(side=tk.LEFT, padx=(0, 10))
 
-        custom_row = tk.Frame(self._color_section, bg="#FFFFFF")
+        custom_row = tk.Frame(self._color_section, bg="#FFFDF9")
         custom_row.pack(fill=tk.X, pady=(2, 12))
         tk.Label(
             custom_row,
             text="自定义色值：",
-            bg="#FFFFFF",
-            fg="#475569",
+            bg="#FFFDF9",
+            fg="#6E5641",
             font=("Microsoft YaHei", 10),
         ).pack(side=tk.LEFT)
         tk.Entry(
@@ -731,29 +731,29 @@ class _SettingsDialog(tk.Toplevel):
             bd=1,
         ).pack(side=tk.LEFT, padx=6)
 
-        self._ocr_section = tk.Frame(card, bg="#FFFFFF")
+        self._ocr_section = tk.Frame(card, bg="#FFFDF9")
         self._ocr_section.pack(fill=tk.X)
         self._add_section_title(self._ocr_section, "隐私识别")
         tk.Checkbutton(
             self._ocr_section,
             text="打开或截图后自动执行 OCR 敏感信息检测",
             variable=self._auto_ocr_var,
-            bg="#FFFFFF",
-            fg="#1E293B",
-            selectcolor="#EFF6FF",
-            activebackground="#FFFFFF",
+            bg="#FFFDF9",
+            fg="#3B2F2F",
+            selectcolor="#FFF1D6",
+            activebackground="#FFFDF9",
             font=("Microsoft YaHei", 10),
             cursor="hand2",
         ).pack(anchor="w", pady=(0, 14))
 
-        footer = tk.Frame(card, bg="#FFFFFF")
+        footer = tk.Frame(card, bg="#FFFDF9")
         footer.pack(fill=tk.X)
 
         tk.Button(
             footer,
             text="恢复默认",
-            bg="#F1F5F9",
-            fg="#475569",
+            bg="#FFF3E0",
+            fg="#8C6D53",
             relief=tk.FLAT,
             font=("Microsoft YaHei", 10),
             padx=12,
@@ -765,7 +765,7 @@ class _SettingsDialog(tk.Toplevel):
         tk.Button(
             footer,
             text="保存",
-            bg="#2563EB",
+            bg="#FF6B35",
             fg="#FFFFFF",
             relief=tk.FLAT,
             font=("Microsoft YaHei", 10, "bold"),
@@ -778,8 +778,8 @@ class _SettingsDialog(tk.Toplevel):
         tk.Button(
             footer,
             text="取消",
-            bg="#F1F5F9",
-            fg="#475569",
+            bg="#FFF3E0",
+            fg="#8C6D53",
             relief=tk.FLAT,
             font=("Microsoft YaHei", 10),
             padx=14,
@@ -814,8 +814,8 @@ class _SettingsDialog(tk.Toplevel):
         tk.Label(
             parent,
             text=title,
-            bg="#FFFFFF",
-            fg="#1E293B",
+            bg="#FFFDF9",
+            fg="#3B2F2F",
             font=("Microsoft YaHei", 10, "bold"),
             anchor="w",
         ).pack(fill=tk.X, pady=(2, 4))
@@ -974,12 +974,12 @@ def _apply_shaped_masks(
 
 
 class PrivacyEditorWindow:
-    BG_APP = "#F5F7FA"
-    BG_CARD = "#FFFFFF"
-    TEXT_PRIMARY = "#1E293B"
-    TEXT_MUTED = "#64748B"
-    ACCENT = "#2563EB"
-    ACCENT_HOVER = "#1D4ED8"
+    BG_APP = "#FAF4EC"
+    BG_CARD = "#FFFDF9"
+    TEXT_PRIMARY = "#3B2F2F"
+    TEXT_MUTED = "#8C6D53"
+    ACCENT = "#FF6B35"
+    ACCENT_HOVER = "#F2541B"
     BOX_COLOR = "#EF4444"
     SELECTED_BOX_COLOR = "#F97316"
     CLOSE_BTN_MAX = 16
@@ -1181,8 +1181,8 @@ class PrivacyEditorWindow:
             width=w,
             height=total_h,
             radius=self.TOOLBAR_CORNER_RADIUS,
-            bg_color=(255, 255, 255, 255),
-            border_color=(226, 232, 240, 255),
+            bg_color=(255, 253, 249, 255),
+            border_color=(240, 224, 200, 255),
         )
         self._toolbar_card_photo = photo
         self.toolbar_bg_canvas.delete("card_bg")
@@ -1227,12 +1227,12 @@ class PrivacyEditorWindow:
             width=54,
             height=32,
             radius=15,
-            bg_hex="#FCE8E6",
-            hover_hex="#FAD2CF",
-            active_hex="#D93025",
-            fg_hex="#A50E0E",
+            bg_hex="#FFE4D6",
+            hover_hex="#FFD0B8",
+            active_hex="#FF4D4F",
+            fg_hex="#B42318",
             active_fg_hex="#FFFFFF",
-            border_hex="#F6AEA9",
+            border_hex="#FFA39E",
             border_width=2,
             font_size=12,
             bold=True,
@@ -1249,12 +1249,12 @@ class PrivacyEditorWindow:
             width=44,
             height=32,
             radius=15,
-            bg_hex="#E8F0FE",
-            hover_hex="#D2E3FC",
-            active_hex="#1A73E8",
-            fg_hex="#174EA6",
+            bg_hex="#E6F4FF",
+            hover_hex="#BAE0FF",
+            active_hex="#1677FF",
+            fg_hex="#0958D9",
             active_fg_hex="#FFFFFF",
-            border_hex="#AECBFA",
+            border_hex="#69B1FF",
             border_width=2,
             font_size=12,
             bold=True,
@@ -1272,12 +1272,12 @@ class PrivacyEditorWindow:
             width=44,
             height=32,
             radius=15,
-            bg_hex="#E6F4EA",
-            hover_hex="#CEEAD6",
-            active_hex="#188038",
-            fg_hex="#137333",
+            bg_hex="#E6FFFB",
+            hover_hex="#B5F5EC",
+            active_hex="#00A884",
+            fg_hex="#006D75",
             active_fg_hex="#FFFFFF",
-            border_hex="#A8DAB5",
+            border_hex="#5CDBD3",
             border_width=2,
             font_size=12,
             bold=True,
@@ -1295,12 +1295,12 @@ class PrivacyEditorWindow:
             width=44,
             height=32,
             radius=15,
-            bg_hex="#FEF7E0",
-            hover_hex="#FEEFC3",
-            active_hex="#E37400",
-            fg_hex="#B06000",
+            bg_hex="#FFF4CC",
+            hover_hex="#FFE58F",
+            active_hex="#FF8A00",
+            fg_hex="#AD4E00",
             active_fg_hex="#FFFFFF",
-            border_hex="#FDE293",
+            border_hex="#FFC53D",
             border_width=2,
             font_size=12,
             bold=True,
@@ -1320,10 +1320,10 @@ class PrivacyEditorWindow:
             width=64,
             height=28,
             radius=14,
-            bg_hex="#F8FAFC",
-            hover_hex="#E2E8F0",
+            bg_hex="#FFF8EB",
+            hover_hex="#FFECD1",
             fg_hex=self.TEXT_PRIMARY,
-            border_hex="#CBD5E1",
+            border_hex="#EED6B5",
             border_width=1,
             font_size=11,
             bold=True,
@@ -1339,10 +1339,10 @@ class PrivacyEditorWindow:
             width=64,
             height=28,
             radius=14,
-            bg_hex="#F8FAFC",
-            hover_hex="#E2E8F0",
+            bg_hex="#FFF8EB",
+            hover_hex="#FFECD1",
             fg_hex=self.TEXT_PRIMARY,
-            border_hex="#CBD5E1",
+            border_hex="#EED6B5",
             border_width=1,
             font_size=11,
             bold=True,
@@ -1362,7 +1362,7 @@ class PrivacyEditorWindow:
             bg_hex=init_col,
             hover_hex=init_col,
             fg_hex=_pick_contrasting_fg_hex(init_col),
-            border_hex="#CBD5E1",
+            border_hex="#EED6B5",
             border_width=1,
             font_size=11,
             bold=True,
@@ -1380,12 +1380,12 @@ class PrivacyEditorWindow:
             width=106,
             height=32,
             radius=16,
-            bg_hex="#EFF6FF",
-            hover_hex="#DBEAFE",
-            active_hex=self.ACCENT,
-            fg_hex=self.ACCENT,
+            bg_hex="#FFF1D6",
+            hover_hex="#FFE0A3",
+            active_hex="#FF7A00",
+            fg_hex="#B34700",
             active_fg_hex="#FFFFFF",
-            border_hex="#BFDBFE",
+            border_hex="#FFB84D",
             border_width=2,
             font_size=12,
             bold=True,
@@ -1402,10 +1402,10 @@ class PrivacyEditorWindow:
             width=56,
             height=32,
             radius=16,
-            bg_hex="#F0FDF4",
-            hover_hex="#DCFCE7",
-            fg_hex="#15803D",
-            border_hex="#BBF7D0",
+            bg_hex="#FFF3E0",
+            hover_hex="#FFE0B2",
+            fg_hex="#C25900",
+            border_hex="#FFBC6B",
             border_width=2,
             font_size=12,
             bold=True,
@@ -1421,10 +1421,10 @@ class PrivacyEditorWindow:
             width=56,
             height=32,
             radius=16,
-            bg_hex="#F0FDF4",
-            hover_hex="#DCFCE7",
-            fg_hex="#15803D",
-            border_hex="#BBF7D0",
+            bg_hex="#FFF3E0",
+            hover_hex="#FFE0B2",
+            fg_hex="#C25900",
+            border_hex="#FFBC6B",
             border_width=2,
             font_size=12,
             bold=True,
@@ -1440,10 +1440,10 @@ class PrivacyEditorWindow:
             width=56,
             height=32,
             radius=16,
-            bg_hex="#FFFFFF",
-            hover_hex="#F1F5F9",
+            bg_hex="#FFFDF7",
+            hover_hex="#FFF3D6",
             fg_hex=self.TEXT_PRIMARY,
-            border_hex="#CBD5E1",
+            border_hex="#E6CFA8",
             border_width=2,
             font_size=12,
             parent_bg=self.BG_CARD,
@@ -1458,10 +1458,10 @@ class PrivacyEditorWindow:
             width=56,
             height=32,
             radius=16,
-            bg_hex="#FFF5F5",
-            hover_hex="#FEE2E2",
-            fg_hex="#DC2626",
-            border_hex="#FECACA",
+            bg_hex="#FFE8E5",
+            hover_hex="#FFCCC7",
+            fg_hex="#CF1322",
+            border_hex="#FF9C96",
             border_width=2,
             font_size=12,
             parent_bg=self.BG_CARD,
@@ -1479,7 +1479,7 @@ class PrivacyEditorWindow:
             bg_hex=self.ACCENT,
             hover_hex=self.ACCENT_HOVER,
             fg_hex="#FFFFFF",
-            border_hex="#1E40AF",
+            border_hex="#D9430F",
             border_width=2,
             font_size=13,
             bold=True,
@@ -1495,9 +1495,9 @@ class PrivacyEditorWindow:
             width=88,
             height=30,
             radius=15,
-            bg_hex="#F1F5F9",
-            hover_hex="#F1F5F9",
-            fg_hex=self.TEXT_MUTED,
+            bg_hex="#FFF3E0",
+            hover_hex="#FFF3E0",
+            fg_hex="#9A5B13",
             border_hex=None,
             border_width=1,
             font_size=12,
@@ -1523,7 +1523,7 @@ class PrivacyEditorWindow:
             height=self.disp_h,
             bg="#0F172A",
             highlightthickness=1,
-            highlightbackground="#CBD5E1",
+            highlightbackground="#E6CFA8",
         )
         self._center_canvas_in_wrap()
 
@@ -1660,7 +1660,7 @@ class PrivacyEditorWindow:
                 bg_hex=col,
                 hover_hex=col,
                 fg_hex=_pick_contrasting_fg_hex(col),
-                border_hex="#CBD5E1",
+                border_hex="#EED6B5",
             )
             if not self.color_badge.winfo_manager():
                 self.color_badge.pack(side=tk.LEFT, padx=2, before=self._toolbar_sep_after_badges)
