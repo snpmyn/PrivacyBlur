@@ -8,6 +8,7 @@ from typing import Optional, Tuple
 from PIL import Image
 
 from core.clipboard_win import get_image_from_clipboard
+from core.screen_capture import capture_screen_region
 from ui.editor_window import PrivacyEditorWindow
 
 SPI_GETWORKAREA = 0x0030
@@ -55,8 +56,8 @@ def _get_work_area(root: tk.Tk) -> Tuple[int, int, int, int]:
     return 0, 0, root.winfo_screenwidth(), root.winfo_screenheight()
 
 
-def load_source_image(arg_path: Optional[str]) -> Optional[Image.Image]:
-    """优先读取命令行图片路径；否则读取剪贴板图片；若无则提供本地选图兜底"""
+def load_source_image(root: tk.Tk, arg_path: Optional[str]) -> Optional[Image.Image]:
+    """优先读取命令行图片路径；否则读取剪贴板图片；若无则提供截图或本地选图"""
     if arg_path:
         try:
             with Image.open(arg_path) as img:
@@ -69,9 +70,18 @@ def load_source_image(arg_path: Optional[str]) -> Optional[Image.Image]:
     if clip_img is not None:
         return clip_img
 
-    pick = messagebox.askyesno(
+    capture_now = messagebox.askyesno(
         "剪贴板中没有图片",
-        "当前剪贴板里没有检测到图片\n\n是否从本地选择一个图片文件进行打码？",
+        "当前剪贴板里没有检测到图片\n\n是否现在框选屏幕截图进行打码？",
+    )
+    if capture_now:
+        captured = capture_screen_region(root)
+        if captured is not None:
+            return captured
+
+    pick = messagebox.askyesno(
+        "选择本地图片",
+        "是否从本地选择一个图片文件进行打码？",
     )
     if not pick:
         return None
@@ -117,7 +127,7 @@ def main() -> None:
     root.withdraw()
 
     img_arg = sys.argv[1] if len(sys.argv) > 1 else None
-    source_image = load_source_image(img_arg)
+    source_image = load_source_image(root, img_arg)
 
     if source_image is None:
         root.destroy()

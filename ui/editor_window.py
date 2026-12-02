@@ -10,6 +10,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageTk
 from core.clipboard_win import set_image_to_clipboard
 from core.image_processor import apply_privacy_masks
 from core.ocr_detector import PrivacyDetector
+from core.screen_capture import capture_screen_region
 
 Rect = Tuple[int, int, int, int]
 BoxWithLabel = Tuple[int, int, int, int, str]
@@ -369,6 +370,22 @@ class PrivacyEditorWindow:
 
         RoundedPillButton(
             toolbar,
+            text="截图",
+            command=self._capture_new_region,
+            width=64,
+            height=32,
+            radius=16,
+            bg_hex="#F0FDF4",
+            hover_hex="#DCFCE7",
+            fg_hex="#15803D",
+            border_hex="#BBF7D0",
+            font_size=12,
+            bold=True,
+            parent_bg=self.BG_CARD,
+        ).pack(side=tk.LEFT, padx=3)
+
+        RoundedPillButton(
+            toolbar,
             text="撤销",
             command=self._undo,
             width=64,
@@ -462,6 +479,42 @@ class PrivacyEditorWindow:
     def _bind_shortcuts(self) -> None:
         self.root.bind("<Control-z>", lambda _e: self._undo())
         self.root.bind("<Control-Z>", lambda _e: self._undo())
+
+    def _capture_new_region(self) -> None:
+        if self._is_closed:
+            return
+        captured = capture_screen_region(self.root, hide_window=self.root)
+        if captured is None or self._is_closed:
+            return
+
+        self.original_image = captured.convert("RGB")
+        max_w, max_h = 1120, 700
+        scale_w = max_w / max(1, self.original_image.width)
+        scale_h = max_h / max(1, self.original_image.height)
+        self.scale = min(1.0, scale_w, scale_h)
+
+        self.disp_w = max(1, int(self.original_image.width * self.scale))
+        self.disp_h = max(1, int(self.original_image.height * self.scale))
+
+        self._base_disp_image = self.original_image.resize(
+            (self.disp_w, self.disp_h), Image.Resampling.BILINEAR
+        )
+        self.canvas.configure(width=self.disp_w, height=self.disp_h)
+
+        self.rects = []
+        self.undo_stack = []
+        self.drag_start = None
+        self.pressed_close_idx = None
+        self.hover_close_idx = None
+        self.temp_rect_id = None
+
+        self._render()
+        self._show_center_progress(
+            message="正在识别新截图中的敏感信息…",
+            progress=0.15,
+            indeterminate=True,
+        )
+        threading.Thread(target=self._detect_worker, daemon=True).start()
 
     def _show_center_progress(
             self,
