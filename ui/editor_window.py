@@ -56,8 +56,8 @@ MASK_SHAPE_LABELS: Dict[str, str] = {
 
 MASK_COLOR_OPTIONS: Tuple[Tuple[str, str], ...] = (
     ("黑", "#000000"),
+    ("白", "#FFFFFF"),
     ("灰", "#475569"),
-    ("红", "#DC2626"),
     ("蓝", "#1D4ED8"),
 )
 
@@ -67,6 +67,15 @@ def _is_valid_hex_color(value: str) -> bool:
     if len(s) != 7 or not s.startswith("#"):
         return False
     return all(ch in "0123456789abcdefABCDEF" for ch in s[1:])
+
+
+def _pick_contrasting_fg_hex(bg_hex: str) -> str:
+    h = bg_hex.strip().lstrip("#")
+    if len(h) != 6:
+        return "#FFFFFF"
+    r, g, b = int(h[:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    luminance = 0.299 * r + 0.587 * g + 0.114 * b
+    return "#0F172A" if luminance > 160 else "#FFFFFF"
 
 
 def _load_prefs() -> Dict[str, Any]:
@@ -456,8 +465,8 @@ def _render_close_icon_cached(size: int, hover: bool = False, scale: int = 2) ->
         width=max(1, scale),
     )
 
-    pad = max(3, int(size * 0.28)) * scale
-    stroke_w = max(2, int(round(size * 0.12)) * scale)
+    pad = max(3, int(round(size * 0.34))) * scale
+    stroke_w = max(2, int(round(size * 0.11)) * scale)
     fg_rgba = (255, 255, 255, 255)
 
     draw.line([(pad, pad), (w_hi - 1 - pad, w_hi - 1 - pad)], fill=fg_rgba, width=stroke_w)
@@ -1330,16 +1339,17 @@ class PrivacyEditorWindow:
         self.mode_badge.pack(side=tk.LEFT, padx=2)
         self._locked_buttons.append(self.mode_badge)
 
+        init_col = self.mask_color_var.get()
         self.color_badge = RoundedPillButton(
             toolbar,
-            text=self.mask_color_var.get(),
+            text=init_col,
             command=self._open_settings_dialog,
             width=68,
             height=28,
             radius=14,
-            bg_hex=self.mask_color_var.get(),
-            hover_hex=self.mask_color_var.get(),
-            fg_hex="#FFFFFF",
+            bg_hex=init_col,
+            hover_hex=init_col,
+            fg_hex=_pick_contrasting_fg_hex(init_col),
             border_hex="#CBD5E1",
             font_size=11,
             bold=True,
@@ -1610,7 +1620,7 @@ class PrivacyEditorWindow:
             self.color_badge.set_palette(
                 bg_hex=col,
                 hover_hex=col,
-                fg_hex="#FFFFFF",
+                fg_hex=_pick_contrasting_fg_hex(col),
                 border_hex="#CBD5E1",
             )
             if not self.color_badge.winfo_manager():
