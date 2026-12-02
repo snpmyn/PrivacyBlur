@@ -108,6 +108,11 @@ def _save_prefs(prefs: Dict[str, Any]) -> None:
         pass
 
 
+def _hex_to_rgba(hex_str: str, alpha: int = 255) -> RgbaColor:
+    h = hex_str.lstrip("#")
+    return int(h[:2], 16), int(h[2:4], 16), int(h[4:6], 16), alpha
+
+
 @lru_cache(maxsize=16)
 def _render_toolbar_divider_cached(
         height: int = 32,
@@ -209,6 +214,162 @@ def _load_font_cached(size: int, bold: bool = False) -> FontType:
     return ImageFont.load_default()
 
 
+def _draw_round_caps_line(
+        draw: ImageDraw.ImageDraw,
+        p1: Tuple[float, float],
+        p2: Tuple[float, float],
+        fill: RgbaColor,
+        width: float,
+) -> None:
+    """绘制带平滑圆角端点的线段"""
+    x1, y1 = p1
+    x2, y2 = p2
+    draw.line([(x1, y1), (x2, y2)], fill=fill, width=max(1, int(round(width))))
+    r = width / 2.0
+    for px, py in ((x1, y1), (x2, y2)):
+        draw.ellipse([px - r, py - r, px + r, py + r], fill=fill)
+
+
+@lru_cache(maxsize=64)
+def _render_tool_glyph_cached(
+        glyph: str,
+        size: int,
+        fg_color: RgbaColor,
+        scale: int = 4,
+) -> Image.Image:
+    """超采样绘制精致的选框 / 文本 / 箭头矢量风格图标"""
+    s = max(12, int(size))
+    w_hi = s * scale
+    img = Image.new("RGBA", (w_hi, w_hi), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+
+    if glyph == "box":
+        # 优化后的选框图标：清晰圆润矩形主框 + 四个锐利角向缩进定位角标（crop/selection 视觉）
+        outer_pad = 3.2 * scale
+        left, top, right, bottom = outer_pad, outer_pad, w_hi - outer_pad, w_hi - outer_pad
+        frame_stroke = max(1.6, 1.55 * scale)
+        corner_stroke = max(2.2, 2.25 * scale)
+        rad = 2.2 * scale
+        arm = 3.5 * scale
+
+        # 柔和完整圆角外框，提供清晰的边界感
+        soft_fg = (fg_color[0], fg_color[1], fg_color[2], max(95, int(fg_color[3] * 0.48)))
+        draw.rounded_rectangle(
+            [left, top, right, bottom],
+            radius=rad,
+            outline=soft_fg,
+            width=max(1, int(round(frame_stroke))),
+        )
+
+        # 四个角向加粗定位角标（左上、右上、右下、左下）
+        # 左上角
+        _draw_round_caps_line(draw, (left, top + arm), (left, top + rad), fg_color, corner_stroke)
+        _draw_round_caps_line(draw, (left + rad, top), (left + arm, top), fg_color, corner_stroke)
+        draw.arc(
+            [left, top, left + rad * 2, top + rad * 2],
+            start=180,
+            end=270,
+            fill=fg_color,
+            width=max(1, int(round(corner_stroke))),
+        )
+
+        # 右上角
+        _draw_round_caps_line(draw, (right - arm, top), (right - rad, top), fg_color, corner_stroke)
+        _draw_round_caps_line(draw, (right, top + rad), (right, top + arm), fg_color, corner_stroke)
+        draw.arc(
+            [right - rad * 2, top, right, top + rad * 2],
+            start=270,
+            end=360,
+            fill=fg_color,
+            width=max(1, int(round(corner_stroke))),
+        )
+
+        # 右下角
+        _draw_round_caps_line(
+            draw, (right, bottom - arm), (right, bottom - rad), fg_color, corner_stroke
+        )
+        _draw_round_caps_line(
+            draw, (right - rad, bottom), (right - arm, bottom), fg_color, corner_stroke
+        )
+        draw.arc(
+            [right - rad * 2, bottom - rad * 2, right, bottom],
+            start=0,
+            end=90,
+            fill=fg_color,
+            width=max(1, int(round(corner_stroke))),
+        )
+
+        # 左下角
+        _draw_round_caps_line(
+            draw, (left + arm, bottom), (left + rad, bottom), fg_color, corner_stroke
+        )
+        _draw_round_caps_line(
+            draw, (left, bottom - rad), (left, bottom - arm), fg_color, corner_stroke
+        )
+        draw.arc(
+            [left, bottom - rad * 2, left + rad * 2, bottom],
+            start=90,
+            end=180,
+            fill=fg_color,
+            width=max(1, int(round(corner_stroke))),
+        )
+
+    elif glyph == "text":
+        # 优雅排版 "T" 字母 + 底部细基线
+        stroke_main = max(2.2, 2.2 * scale)
+        stroke_sub = max(1.4, 1.35 * scale)
+        top_y = 3.2 * scale
+        bot_y = w_hi - 3.4 * scale
+        left_x = 3.2 * scale
+        right_x = w_hi - 3.2 * scale
+        mid_x = w_hi / 2.0
+
+        _draw_round_caps_line(draw, (left_x, top_y), (right_x, top_y), fg_color, stroke_main)
+        _draw_round_caps_line(
+            draw, (left_x, top_y), (left_x, top_y + 1.5 * scale), fg_color, stroke_sub
+        )
+        _draw_round_caps_line(
+            draw, (right_x, top_y), (right_x, top_y + 1.5 * scale), fg_color, stroke_sub
+        )
+
+        _draw_round_caps_line(draw, (mid_x, top_y), (mid_x, bot_y), fg_color, stroke_main)
+        _draw_round_caps_line(
+            draw,
+            (mid_x - 2.2 * scale, bot_y),
+            (mid_x + 2.2 * scale, bot_y),
+            fg_color,
+            stroke_sub,
+        )
+
+    elif glyph == "arrow":
+        # 优化后的斜向指示箭头：更均衡的箭头比例与饱满头部，视觉更挺拔利落
+        start_x = 3.4 * scale
+        start_y = w_hi - 3.6 * scale
+        end_x = w_hi - 3.3 * scale
+        end_y = 3.5 * scale
+
+        shaft_w = max(2.2, 2.15 * scale)
+        angle = math.atan2(end_y - start_y, end_x - start_x)
+        head_len = 5.8 * scale
+        spread = math.radians(29)
+
+        hx1 = end_x - head_len * math.cos(angle - spread)
+        hy1 = end_y - head_len * math.sin(angle - spread)
+        hx2 = end_x - head_len * math.cos(angle + spread)
+        hy2 = end_y - head_len * math.sin(angle + spread)
+
+        back_x = end_x - head_len * 0.68 * math.cos(angle)
+        back_y = end_y - head_len * 0.68 * math.sin(angle)
+        _draw_round_caps_line(draw, (start_x, start_y), (back_x, back_y), fg_color, shaft_w)
+
+        draw.polygon([(end_x, end_y), (hx1, hy1), (hx2, hy2)], fill=fg_color)
+        cap_r = shaft_w * 0.42
+        for px, py in ((end_x, end_y), (hx1, hy1), (hx2, hy2)):
+            draw.ellipse([px - cap_r, py - cap_r, px + cap_r, py + cap_r], fill=fg_color)
+
+    return img.resize((s, s), Image.Resampling.LANCZOS)
+
+
 @lru_cache(maxsize=128)
 def _render_pill_rgba_cached(
         width: int,
@@ -220,9 +381,11 @@ def _render_pill_rgba_cached(
         font_size: int,
         bold: bool,
         border_color: Optional[RgbaColor],
+        icon_name: Optional[str] = None,
+        icon_size: int = 16,
         scale: int = 2,
 ) -> Image.Image:
-    """超采样绘制抗锯齿圆角胶囊底图（缓存 RGBA 图）"""
+    """超采样绘制抗锯齿圆角胶囊底图（支持纯文字或居中矢量图标）"""
     w_hi, h_hi, r_hi = width * scale, height * scale, radius * scale
     img = Image.new("RGBA", (w_hi, h_hi), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
@@ -235,12 +398,23 @@ def _render_pill_rgba_cached(
         width=max(1, scale) if border_color else 0,
     )
 
-    font = _load_font_cached(font_size * scale, bold=bold)
-    bbox = draw.textbbox((0, 0), text, font=font)
-    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-    tx = (w_hi - tw) // 2 - bbox[0]
-    ty = (h_hi - th) // 2 - bbox[1]
-    draw.text((tx, ty), text, fill=text_color, font=font)
+    if icon_name:
+        glyph_img = _render_tool_glyph_cached(
+            glyph=icon_name,
+            size=icon_size,
+            fg_color=text_color,
+        )
+        glyph_hi = glyph_img.resize((icon_size * scale, icon_size * scale), Image.Resampling.LANCZOS)
+        gx = (w_hi - glyph_hi.width) // 2
+        gy = (h_hi - glyph_hi.height) // 2
+        img.alpha_composite(glyph_hi, (gx, gy))
+    else:
+        font = _load_font_cached(font_size * scale, bold=bold)
+        bbox = draw.textbbox((0, 0), text, font=font)
+        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+        tx = (w_hi - tw) // 2 - bbox[0]
+        ty = (h_hi - th) // 2 - bbox[1]
+        draw.text((tx, ty), text, fill=text_color, font=font)
 
     return img.resize((width, height), Image.Resampling.LANCZOS)
 
@@ -312,7 +486,7 @@ def _render_close_icon_cached(size: int, hover: bool = False, scale: int = 2) ->
 
 
 class RoundedPillButton(tk.Label):
-    """圆角胶囊按钮组件"""
+    """圆角胶囊按钮组件（支持纯文本或矢量图标）"""
 
     def __init__(
             self,
@@ -331,6 +505,8 @@ class RoundedPillButton(tk.Label):
             font_size: int = 13,
             bold: bool = False,
             parent_bg: str = "#F5F7FA",
+            icon_name: Optional[str] = None,
+            icon_size: int = 17,
     ) -> None:
         super().__init__(master, bg=parent_bg, cursor="hand2", bd=0, highlightthickness=0)
         self.text = text
@@ -338,14 +514,16 @@ class RoundedPillButton(tk.Label):
         self.width = width
         self.height = height
         self.radius = radius
-        self.bg_rgba = self._hex_to_rgba(bg_hex)
-        self.hover_rgba = self._hex_to_rgba(hover_hex)
-        self.active_rgba = self._hex_to_rgba(active_hex) if active_hex else None
-        self.fg_rgba = self._hex_to_rgba(fg_hex)
-        self.active_fg_rgba = self._hex_to_rgba(active_fg_hex) if active_fg_hex else self.fg_rgba
-        self.border_rgba = self._hex_to_rgba(border_hex) if border_hex else None
+        self.bg_rgba = _hex_to_rgba(bg_hex)
+        self.hover_rgba = _hex_to_rgba(hover_hex)
+        self.active_rgba = _hex_to_rgba(active_hex) if active_hex else None
+        self.fg_rgba = _hex_to_rgba(fg_hex)
+        self.active_fg_rgba = _hex_to_rgba(active_fg_hex) if active_fg_hex else self.fg_rgba
+        self.border_rgba = _hex_to_rgba(border_hex) if border_hex else None
         self.font_size = font_size
         self.bold = bold
+        self.icon_name = icon_name
+        self.icon_size = icon_size
 
         self._is_hovered = False
         self._is_active = False
@@ -356,11 +534,6 @@ class RoundedPillButton(tk.Label):
         self.bind("<Enter>", self._on_enter)
         self.bind("<Leave>", self._on_leave)
         self.bind("<Button-1>", self._on_click)
-
-    @staticmethod
-    def _hex_to_rgba(hex_str: str) -> RgbaColor:
-        h = hex_str.lstrip("#")
-        return int(h[:2], 16), int(h[2:4], 16), int(h[4:6], 16), 255
 
     def set_disabled(self, disabled: bool) -> None:
         if self._is_disabled == disabled:
@@ -390,10 +563,10 @@ class RoundedPillButton(tk.Label):
             fg_hex: str,
             border_hex: Optional[str] = None,
     ) -> None:
-        self.bg_rgba = self._hex_to_rgba(bg_hex)
-        self.hover_rgba = self._hex_to_rgba(hover_hex)
-        self.fg_rgba = self._hex_to_rgba(fg_hex)
-        self.border_rgba = self._hex_to_rgba(border_hex) if border_hex else None
+        self.bg_rgba = _hex_to_rgba(bg_hex)
+        self.hover_rgba = _hex_to_rgba(hover_hex)
+        self.fg_rgba = _hex_to_rgba(fg_hex)
+        self.border_rgba = _hex_to_rgba(border_hex) if border_hex else None
         self._refresh_photo()
 
     def _refresh_photo(self) -> None:
@@ -423,6 +596,8 @@ class RoundedPillButton(tk.Label):
             font_size=self.font_size,
             bold=self.bold,
             border_color=border,
+            icon_name=self.icon_name,
+            icon_size=self.icon_size,
         )
         photo = ImageTk.PhotoImage(rgba_img)
         self._photo = photo
@@ -1065,7 +1240,7 @@ class PrivacyEditorWindow:
             toolbar,
             text="选框",
             command=self._on_box_tool_click,
-            width=54,
+            width=44,
             height=32,
             radius=15,
             bg_hex="#E8F0FE",
@@ -1077,6 +1252,8 @@ class PrivacyEditorWindow:
             font_size=12,
             bold=True,
             parent_bg=self.BG_CARD,
+            icon_name="box",
+            icon_size=17,
         )
         self.box_tool_btn.pack(side=tk.LEFT, padx=2)
         self._locked_buttons.append(self.box_tool_btn)
@@ -1085,7 +1262,7 @@ class PrivacyEditorWindow:
             toolbar,
             text="文本",
             command=self._on_text_tool_click,
-            width=54,
+            width=44,
             height=32,
             radius=15,
             bg_hex="#E6F4EA",
@@ -1097,6 +1274,8 @@ class PrivacyEditorWindow:
             font_size=12,
             bold=True,
             parent_bg=self.BG_CARD,
+            icon_name="text",
+            icon_size=17,
         )
         self.text_tool_btn.pack(side=tk.LEFT, padx=2)
         self._locked_buttons.append(self.text_tool_btn)
@@ -1105,7 +1284,7 @@ class PrivacyEditorWindow:
             toolbar,
             text="箭头",
             command=self._on_arrow_tool_click,
-            width=54,
+            width=44,
             height=32,
             radius=15,
             bg_hex="#FEF7E0",
@@ -1117,6 +1296,8 @@ class PrivacyEditorWindow:
             font_size=12,
             bold=True,
             parent_bg=self.BG_CARD,
+            icon_name="arrow",
+            icon_size=17,
         )
         self.arrow_tool_btn.pack(side=tk.LEFT, padx=2)
         self._locked_buttons.append(self.arrow_tool_btn)
