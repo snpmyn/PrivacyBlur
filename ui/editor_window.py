@@ -105,6 +105,43 @@ def _save_prefs(prefs: Dict[str, Any]) -> None:
         pass
 
 
+@lru_cache(maxsize=16)
+def _render_toolbar_divider_cached(
+        height: int = 32,
+        stroke_w: int = 2,
+        color: RgbaColor = (148, 163, 184, 255),
+        scale: int = 4,
+) -> ImageTk.PhotoImage:
+    """超采样绘制两端圆角的竖向分隔线（高度与常规按钮一致）"""
+    width = max(8, stroke_w + 4)
+    w_hi, h_hi = width * scale, height * scale
+    img = Image.new("RGBA", (w_hi, h_hi), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+
+    sw_hi = max(2, stroke_w * scale)
+    r_hi = sw_hi / 2.0
+    x1 = (w_hi - sw_hi) / 2.0
+    x2 = x1 + sw_hi
+    y1 = r_hi
+    y2 = h_hi - r_hi
+
+    draw.rectangle([x1, y1, x2, y2], fill=color)
+    draw.ellipse([x1, 0, x2, sw_hi], fill=color)
+    draw.ellipse([x1, h_hi - sw_hi, x2, h_hi], fill=color)
+
+    resized = img.resize((width, height), Image.Resampling.LANCZOS)
+    return ImageTk.PhotoImage(resized)
+
+
+class _ToolbarDivider(tk.Label):
+    """与工具栏按钮等高的圆角竖向分隔线"""
+
+    def __init__(self, parent: tk.Misc, bg_color: str, height: int = 32) -> None:
+        super().__init__(parent, bg=bg_color, bd=0, highlightthickness=0)
+        self._photo = _render_toolbar_divider_cached(height=height)
+        self.configure(image=self._photo)
+
+
 @dataclass
 class BoxAnnotation:
     """原图坐标系下的高亮/标记选框"""
@@ -766,7 +803,7 @@ class PrivacyEditorWindow:
     CLOSE_BTN_MIN = 11
     CLOSE_RIGHT_PAD = 8
     CLOSE_V_PAD = 5
-    TOOLBAR_OUTER_PAD = 8
+    TOOLBAR_OUTER_PAD = 11
     TOOLBAR_CORNER_RADIUS = 12
     _OCR_SPINNER_FRAMES = (
         "识别中 ·",
@@ -782,7 +819,7 @@ class PrivacyEditorWindow:
             detector: Optional[PrivacyDetector] = None,
     ) -> None:
         self.root = root
-        self.root.title("隐私打码 · 本地离线")
+        self.root.title("隐私打码小工具 · 本地离线处理")
         self.root.configure(bg=self.BG_APP)
 
         self.original_image = source_image.convert("RGB")
@@ -1069,6 +1106,8 @@ class PrivacyEditorWindow:
         self.arrow_tool_btn.pack(side=tk.LEFT, padx=2)
         self._locked_buttons.append(self.arrow_tool_btn)
 
+        _ToolbarDivider(toolbar, self.BG_CARD, height=32).pack(side=tk.LEFT, padx=2)
+
         self.shape_badge = RoundedPillButton(
             toolbar,
             text=MASK_SHAPE_LABELS[self.mask_shape],
@@ -1122,7 +1161,7 @@ class PrivacyEditorWindow:
         )
         self._locked_buttons.append(self.color_badge)
 
-        self._toolbar_sep_after_badges = tk.Frame(toolbar, bg="#E2E8F0", width=1, height=22)
+        self._toolbar_sep_after_badges = _ToolbarDivider(toolbar, self.BG_CARD, height=32)
         self._toolbar_sep_after_badges.pack(side=tk.LEFT, padx=2)
 
         self.ocr_btn = RoundedPillButton(
@@ -1162,7 +1201,7 @@ class PrivacyEditorWindow:
         self.box_toggle_btn.pack(side=tk.LEFT, padx=2)
         self._locked_buttons.append(self.box_toggle_btn)
 
-        tk.Frame(toolbar, bg="#E2E8F0", width=1, height=22).pack(side=tk.LEFT, padx=2)
+        _ToolbarDivider(toolbar, self.BG_CARD, height=32).pack(side=tk.LEFT, padx=2)
 
         self.capture_btn = RoundedPillButton(
             toolbar,
@@ -1262,7 +1301,7 @@ class PrivacyEditorWindow:
             pady=8,
         ).pack(side=tk.BOTTOM, fill=tk.X)
 
-        self.canvas_wrap = tk.Frame(self.root, bg=self.BG_APP, padx=self.TOOLBAR_OUTER_PAD)
+        self.canvas_wrap = tk.Frame(self.root, bg=self.BG_APP, padx=8)
         self.canvas_wrap.pack(fill=tk.BOTH, expand=True)
 
         self.canvas = tk.Canvas(
