@@ -782,7 +782,7 @@ class PrivacyEditorWindow:
             detector: Optional[PrivacyDetector] = None,
     ) -> None:
         self.root = root
-        self.root.title("隐私打码小工具 · 本地离线处理")
+        self.root.title("隐私打码 · 本地离线")
         self.root.configure(bg=self.BG_APP)
 
         self.original_image = source_image.convert("RGB")
@@ -1402,7 +1402,7 @@ class PrivacyEditorWindow:
                 bg_hex=col,
                 hover_hex=col,
                 fg_hex="#FFFFFF",
-                border_hex="#F97316" if col != DEFAULT_MASK_COLOR else "#CBD5E1",
+                border_hex="#CBD5E1",
             )
             if not self.color_badge.winfo_manager():
                 self.color_badge.pack(side=tk.LEFT, padx=2, before=self._toolbar_sep_after_badges)
