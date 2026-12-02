@@ -30,12 +30,17 @@ def _get_virtual_screen_rect() -> Tuple[int, int, int, int]:
 class _RegionSelector:
     """全屏遮罩框选器：左键拖动选区，松开完成截图，Esc 或右键取消"""
 
+    BOX_COLOR = "#F97316"
+
     def __init__(self, parent: tk.Misc, vx: int, vy: int, vw: int, vh: int) -> None:
         self.vx = vx
         self.vy = vy
         self.vw = vw
         self.vh = vh
         self.selected_bbox: Optional[Tuple[int, int, int, int]] = None
+        self._pending_xy: Optional[Tuple[int, int]] = None
+        self._drag_after_id: Optional[str] = None
+        self._closed = False
 
         self.top = tk.Toplevel(parent)
         self.top.overrideredirect(True)
@@ -72,7 +77,17 @@ class _RegionSelector:
         self.canvas.bind("<ButtonPress-3>", lambda _e: self._cancel())
         self.top.bind("<Escape>", lambda _e: self._cancel())
 
+    def _cancel_scheduled_drag(self) -> None:
+        self._pending_xy = None
+        if self._drag_after_id is not None:
+            try:
+                self.top.after_cancel(self._drag_after_id)
+            except tk.TclError:
+                pass
+            self._drag_after_id = None
+
     def _on_press(self, event: "tk.Event[tk.Canvas]") -> None:
+        self._cancel_scheduled_drag()
         self.start_x = int(event.x)
         self.start_y = int(event.y)
         if self.rect_id is not None:
@@ -80,23 +95,38 @@ class _RegionSelector:
             self.rect_id = None
 
     def _on_drag(self, event: "tk.Event[tk.Canvas]") -> None:
-        if self.start_x is None or self.start_y is None:
+        if self._closed or self.start_x is None or self.start_y is None:
             return
         cur_x = max(0, min(self.vw, int(event.x)))
         cur_y = max(0, min(self.vh, int(event.y)))
+        self._pending_xy = (cur_x, cur_y)
+        if self._drag_after_id is None:
+            try:
+                self._drag_after_id = self.top.after_idle(self._flush_drag)
+            except tk.TclError:
+                self._drag_after_id = None
+
+    def _flush_drag(self) -> None:
+        self._drag_after_id = None
+        if self._closed or self._pending_xy is None or self.start_x is None or self.start_y is None:
+            return
+        cur_x, cur_y = self._pending_xy
+        self._pending_xy = None
+
         if self.rect_id is None:
             self.rect_id = self.canvas.create_rectangle(
                 self.start_x,
                 self.start_y,
                 cur_x,
                 cur_y,
-                outline="#38BDF8",
+                outline=self.BOX_COLOR,
                 width=2,
             )
         else:
             self.canvas.coords(self.rect_id, self.start_x, self.start_y, cur_x, cur_y)
 
     def _on_release(self, event: "tk.Event[tk.Canvas]") -> None:
+        self._cancel_scheduled_drag()
         if self.start_x is None or self.start_y is None:
             return
         end_x = max(0, min(self.vw, int(event.x)))
@@ -119,6 +149,8 @@ class _RegionSelector:
         self._close()
 
     def _close(self) -> None:
+        self._closed = True
+        self._cancel_scheduled_drag()
         try:
             self.top.grab_release()
         except tk.TclError:

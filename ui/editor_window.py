@@ -1073,6 +1073,7 @@ class PrivacyEditorWindow:
         self.pressed_close_idx: Optional[int] = None
         self.hover_close_idx: Optional[int] = None
         self.temp_shape_id: Optional[int] = None
+        self.temp_shape_kind: Optional[str] = None
         self.temp_box_id: Optional[int] = None
         self.temp_arrow_id: Optional[int] = None
         self.tk_img: Optional[ImageTk.PhotoImage] = None
@@ -1543,6 +1544,7 @@ class PrivacyEditorWindow:
         if self.temp_shape_id:
             self.canvas.delete(self.temp_shape_id)
             self.temp_shape_id = None
+            self.temp_shape_kind = None
         if self.temp_box_id:
             self.canvas.delete(self.temp_box_id)
             self.temp_box_id = None
@@ -2462,7 +2464,7 @@ class PrivacyEditorWindow:
         if self._ocr_running or self.pressed_close_idx is not None or event is None:
             return
 
-        # 缩放选框（所见即所得）
+        # 缩放选框：拖动时仅更新叠加层与手柄，松开鼠标后再合成底图，避免快速拖动闪烁
         if (
                 self.resizing_box_idx is not None
                 and self.resizing_box_corner is not None
@@ -2506,10 +2508,10 @@ class PrivacyEditorWindow:
                         self.resize_pushed_undo = True
                     b.x1, b.y1, b.x2, b.y2 = nx1, ny1, nx2, ny2
                     self._geom_dirty_during_drag = True
-                    self._render(force_image=True)
+                    self._redraw_overlays_only()
             return
 
-        # 拖动文本四角调宽高（所见即所得）
+        # 拖动文本四角调宽高
         if (
                 self.resizing_text_idx is not None
                 and self.resizing_text_corner is not None
@@ -2561,7 +2563,7 @@ class PrivacyEditorWindow:
                     self._render(force_image=True)
             return
 
-        # 拖动文本四条边调节宽高（所见即所得）
+        # 拖动文本四条边调节宽高
         if (
                 self.resizing_text_edge_idx is not None
                 and self.resizing_text_edge is not None
@@ -2604,7 +2606,7 @@ class PrivacyEditorWindow:
                     self._render(force_image=True)
             return
 
-        # 移动选框（所见即所得）
+        # 移动选框：拖动时仅更新叠加层，松开鼠标后再合成底图
         if self.moving_box_idx is not None and self.move_last_orig is not None:
             idx = self.moving_box_idx
             if 0 <= idx < len(self.boxes):
@@ -2629,7 +2631,7 @@ class PrivacyEditorWindow:
                     b.x1, b.y1, b.x2, b.y2 = nx1, ny1, nx1 + w, ny1 + h
                     self.move_last_orig = (ox, oy)
                     self._geom_dirty_during_drag = True
-                    self._render(force_image=True)
+                    self._redraw_overlays_only()
             return
 
         if self.moving_arrow_idx is not None and self.move_last_orig is not None:
@@ -2652,7 +2654,7 @@ class PrivacyEditorWindow:
                     self._redraw_overlays_only()
             return
 
-        # 移动文本区域（所见即所得）
+        # 移动文本区域
         if self.moving_text_idx is not None and self.move_last_orig is not None:
             idx = self.moving_text_idx
             if 0 <= idx < len(self.texts):
@@ -2730,11 +2732,16 @@ class PrivacyEditorWindow:
             return
 
         sx1, sy1, sx2, sy2 = _normalize_shape_rect(x0, y0, x1, y1, self.mask_shape)
+        target_kind = "oval" if self.mask_shape in ("ellipse", "circle") else "rect"
+        if self.temp_shape_id and self.temp_shape_kind == target_kind:
+            self.canvas.coords(self.temp_shape_id, sx1, sy1, sx2, sy2)
+            return
+
         if self.temp_shape_id:
             self.canvas.delete(self.temp_shape_id)
             self.temp_shape_id = None
 
-        if self.mask_shape in ("ellipse", "circle"):
+        if target_kind == "oval":
             self.temp_shape_id = self.canvas.create_oval(
                 sx1, sy1, sx2, sy2, outline=self.SELECTED_BOX_COLOR, width=2, dash=(5, 3)
             )
@@ -2742,6 +2749,7 @@ class PrivacyEditorWindow:
             self.temp_shape_id = self.canvas.create_rectangle(
                 sx1, sy1, sx2, sy2, outline=self.SELECTED_BOX_COLOR, width=2, dash=(5, 3)
             )
+        self.temp_shape_kind = target_kind
 
     def _on_mouse_up(self, event: Any = None) -> None:
         if self._ocr_running:
