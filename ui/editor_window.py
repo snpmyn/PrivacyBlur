@@ -946,12 +946,23 @@ class PrivacyEditorWindow:
         self._resize_after_id = None
         if self._is_closed or not self.canvas_wrap.winfo_exists():
             return
-        avail_w = max(200, self.canvas_wrap.winfo_width() - 8)
-        avail_h = max(160, self.canvas_wrap.winfo_height() - 8)
+        avail_w = max(200, self.canvas_wrap.winfo_width() - self.TOOLBAR_OUTER_PAD * 2)
+        avail_h = max(160, self.canvas_wrap.winfo_height() - self.TOOLBAR_OUTER_PAD * 2)
         old_w, old_h = self.disp_w, self.disp_h
         self._recompute_display_geometry(avail_w=avail_w, avail_h=avail_h)
         if (self.disp_w, self.disp_h) != (old_w, old_h):
             self._render(force_image=True)
+        else:
+            self._center_canvas_in_wrap()
+
+    def _center_canvas_in_wrap(self) -> None:
+        self.canvas.place(
+            relx=0.5,
+            rely=0.5,
+            anchor=tk.CENTER,
+            width=self.disp_w,
+            height=self.disp_h,
+        )
 
     def _recompute_display_geometry(self, avail_w: int, avail_h: int) -> None:
         img_w = max(1, self.original_image.width)
@@ -969,7 +980,7 @@ class PrivacyEditorWindow:
         self._cached_display_pil = None
 
         self.canvas.configure(width=self.disp_w, height=self.disp_h)
-        self.canvas.place(relx=0.5, rely=0.5, anchor=tk.CENTER, width=self.disp_w, height=self.disp_h)
+        self._center_canvas_in_wrap()
 
     def _on_toolbar_bg_configure(self, event: Any = None) -> None:
         if self._is_closed or not hasattr(self, "toolbar_bg_canvas"):
@@ -1292,17 +1303,14 @@ class PrivacyEditorWindow:
         self.count_badge.unbind("<Button-1>")
         self.count_badge.pack(side=tk.RIGHT, padx=2)
 
-        tk.Label(
+        self.canvas_wrap = tk.Frame(
             self.root,
-            text="文本：拖动四角或四条边调宽高、拖动内部移动、双击修改  ·  箭头：拖动绘制  ·  Delete 删除  ·  Ctrl+Z 撤销",
             bg=self.BG_APP,
-            fg=self.TEXT_MUTED,
-            font=("Microsoft YaHei", 9),
-            pady=8,
-        ).pack(side=tk.BOTTOM, fill=tk.X)
-
-        self.canvas_wrap = tk.Frame(self.root, bg=self.BG_APP, padx=8)
+            padx=self.TOOLBAR_OUTER_PAD,
+            pady=self.TOOLBAR_OUTER_PAD,
+        )
         self.canvas_wrap.pack(fill=tk.BOTH, expand=True)
+        self.canvas_wrap.bind("<Configure>", lambda _e: self._center_canvas_in_wrap(), add="+")
 
         self.canvas = tk.Canvas(
             self.canvas_wrap,
@@ -1312,7 +1320,7 @@ class PrivacyEditorWindow:
             highlightthickness=1,
             highlightbackground="#CBD5E1",
         )
-        self.canvas.place(relx=0.5, rely=0.5, anchor=tk.CENTER, width=self.disp_w, height=self.disp_h)
+        self._center_canvas_in_wrap()
 
         self.canvas.bind("<ButtonPress-1>", self._on_mouse_down)
         self.canvas.bind("<B1-Motion>", self._on_mouse_drag)
@@ -1615,8 +1623,16 @@ class PrivacyEditorWindow:
         self.hover_close_idx = None
         self._clear_temp_shapes()
 
-        avail_w = max(200, self.canvas_wrap.winfo_width() - 8) if self.canvas_wrap.winfo_width() > 1 else 1120
-        avail_h = max(160, self.canvas_wrap.winfo_height() - 8) if self.canvas_wrap.winfo_height() > 1 else 700
+        avail_w = (
+            max(200, self.canvas_wrap.winfo_width() - self.TOOLBAR_OUTER_PAD * 2)
+            if self.canvas_wrap.winfo_width() > 1
+            else 1120
+        )
+        avail_h = (
+            max(160, self.canvas_wrap.winfo_height() - self.TOOLBAR_OUTER_PAD * 2)
+            if self.canvas_wrap.winfo_height() > 1
+            else 700
+        )
         self._recompute_display_geometry(avail_w=avail_w, avail_h=avail_h)
         self._render(force_image=True)
 
@@ -2733,6 +2749,7 @@ class PrivacyEditorWindow:
             self.canvas.create_image(0, 0, anchor=tk.NW, image=self.tk_img, tags="base_img")
             self.canvas.tag_lower("base_img")
 
+        self._center_canvas_in_wrap()
         self._redraw_overlays_only()
 
     def _copy_and_close(self) -> None:
