@@ -13,7 +13,6 @@ from core.screen_capture import capture_screen_region
 from ui.editor_window import PrivacyEditorWindow
 
 SPI_GETWORKAREA = 0x0030
-# DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = ctypes.c_void_p(-4)
 
 
@@ -89,15 +88,8 @@ def load_source_image(root: tk.Tk, arg_path: Optional[str]) -> Optional[Image.Im
         if captured is not None:
             return captured
 
-    pick = messagebox.askyesno(
-        "选择本地图片",
-        "是否从本地选择一个图片文件进行打码？",
-    )
-    if not pick:
-        return None
-
     file_path = filedialog.askopenfilename(
-        title="选择要打码的图片",
+        title="未检测到截图，请选择本地图片（取消则退出）",
         filetypes=[
             ("图片文件", "*.png *.jpg *.jpeg *.webp *.bmp"),
             ("所有文件", "*.*"),

@@ -10,6 +10,10 @@ BoxInfo = Tuple[int, int, int, int, str]
 Points = List[List[float]]
 
 
+def _normalize_card_digits(raw: str) -> str:
+    return re.sub(r"[\s\-—.]", "", raw)
+
+
 def _passes_luhn(digits: str) -> bool:
     """校验银行卡号等数字串是否符合 Luhn 算法"""
     if not digits.isdigit() or not (16 <= len(digits) <= 19):
@@ -49,11 +53,11 @@ class PrivacyDetector:
                 r"(?<![0-9A-Z])[0-9A-HJ-NP-RTUWXY]{2}\d{6}[0-9A-HJ-NP-RTUWXY]{10}(?![0-9A-Z])"
             ),
         }
-        self.card_pattern = re.compile(r"(?<!\d)\d{16,19}(?!\d)")
+        self.card_pattern = re.compile(r"(?<!\d)(?:\d[\s\-—.]?){15,18}\d(?!\d)")
         self.card_context_keywords = ("卡号", "银行", "储蓄", "借记", "信用", "账户", "尾号")
 
-        self.address_keywords = (
-            "省", "市", "区", "县", "镇", "乡", "村",
+        self.region_keywords = ("省", "市", "区", "县", "镇", "乡", "村")
+        self.street_or_building_keywords = (
             "路", "街", "巷", "胡同", "大道", "小区", "花园", "广场", "大厦", "苑",
             "幢", "栋", "单元", "号楼", "室", "户",
         )
@@ -70,19 +74,24 @@ class PrivacyDetector:
                 return label
 
         for match in self.card_pattern.finditer(clean_text):
-            digits = match.group(0)
+            digits = _normalize_card_digits(match.group(0))
             if _passes_luhn(digits):
                 if any(k in clean_text for k in ("订单", "快递", "单号", "运单")):
                     continue
-                if any(k in clean_text for k in self.card_context_keywords) or len(digits) in (16, 19):
+                if any(k in clean_text for k in self.card_context_keywords):
                     return "银行卡号"
 
-        matched_kw_count = sum(1 for kw in self.address_keywords if kw in clean_text)
+        has_region = any(kw in clean_text for kw in self.region_keywords)
+        has_street = any(kw in clean_text for kw in self.street_or_building_keywords)
         has_number = bool(self.number_pattern.search(clean_text))
         has_addr_prefix = any(pk in clean_text for pk in self.address_prefix_keywords)
 
-        # 命中至少2个地址词，或命中地址词+数字/地址前缀，判定为疑似地址
-        if matched_kw_count >= 2 or (matched_kw_count >= 1 and (has_number or has_addr_prefix)):
+        # 降低误报：需命中地址前缀，或命中区划+街道/楼宇，或命中街道/楼宇+门牌数字
+        if (
+                (has_addr_prefix and (has_region or has_street or has_number))
+                or (has_region and has_street)
+                or (has_street and has_number)
+        ):
             return "疑似地址"
 
         return ""
@@ -106,7 +115,8 @@ class PrivacyDetector:
         x_right_b = max(p[0] for p in pts_b)
 
         overlap_w = min(x_right_a, x_right_b) - max(x_left_a, x_left_b)
-        if overlap_w <= 0:
+        min_w = min(max(1.0, x_right_a - x_left_a), max(1.0, x_right_b - x_left_b))
+        if overlap_w < min_w * 0.25:
             return False
 
         y_top_a = min(p[1] for p in pts_a)
@@ -139,18 +149,30 @@ class PrivacyDetector:
                 if box_info not in boxes:
                     boxes.append(box_info)
 
-        sorted_parsed = sorted(parsed, key=lambda entry: sum(p[1] for p in entry[0]) / max(1, len(entry[0])))
-        for i in range(len(sorted_parsed) - 1):
-            pts_a, txt_a = sorted_parsed[i]
-            pts_b, txt_b = sorted_parsed[i + 1]
-            if self._can_merge_vertical(pts_a, pts_b):
-                combined_text = f"{txt_a.strip()}{txt_b.strip()}"
-                label = self._is_sensitive(combined_text)
-                if label:
-                    for pts in (pts_a, pts_b):
-                        x1, y1, x2, y2 = self._to_expanded_box(pts, image.width, image.height)
-                        candidate: BoxInfo = (x1, y1, x2, y2, label)
-                        if candidate not in boxes:
-                            boxes.append(candidate)
+        sorted_parsed = sorted(
+            parsed, key=lambda entry: sum(p[1] for p in entry[0]) / max(1, len(entry[0]))
+        )
+
+        # 多行连续窗口合并（最多连续 3 行）
+        n = len(sorted_parsed)
+        for start in range(n):
+            group_pts: List[Points] = [sorted_parsed[start][0]]
+            group_texts: List[str] = [sorted_parsed[start][1].strip()]
+            for nxt in range(start + 1, min(n, start + 3)):
+                prev_pts = group_pts[-1]
+                cur_pts = sorted_parsed[nxt][0]
+                if not self._can_merge_vertical(prev_pts, cur_pts):
+                    break
+                group_pts.append(cur_pts)
+                group_texts.append(sorted_parsed[nxt][1].strip())
+                if len(group_pts) >= 2:
+                    combined_text = "".join(group_texts)
+                    label = self._is_sensitive(combined_text)
+                    if label:
+                        for pts in group_pts:
+                            x1, y1, x2, y2 = self._to_expanded_box(pts, image.width, image.height)
+                            candidate: BoxInfo = (x1, y1, x2, y2, label)
+                            if candidate not in boxes:
+                                boxes.append(candidate)
 
         return boxes
