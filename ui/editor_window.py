@@ -67,6 +67,45 @@ def _render_pill_rgba_cached(
     return img.resize((width, height), Image.Resampling.LANCZOS)
 
 
+@lru_cache(maxsize=32)
+def _render_close_icon_cached(size: int, hover: bool = False, scale: int = 2) -> ImageTk.PhotoImage:
+    """超采样绘制圆角关闭徽标与抗锯齿叉号"""
+    w_hi = size * scale
+    img = Image.new("RGBA", (w_hi, w_hi), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+
+    radius = max(3, int(size * 0.35)) * scale
+    bg_rgba = (220, 38, 38, 245) if hover else (15, 23, 42, 215)
+    border_rgba = (255, 255, 255, 235)
+
+    draw.rounded_rectangle(
+        [0, 0, w_hi - 1, w_hi - 1],
+        radius=radius,
+        fill=bg_rgba,
+        outline=border_rgba,
+        width=max(1, scale),
+    )
+
+    pad = max(3, int(size * 0.28)) * scale
+    stroke_w = max(2, int(round(size * 0.12)) * scale)
+    fg_rgba = (255, 255, 255, 255)
+
+    draw.line([(pad, pad), (w_hi - 1 - pad, w_hi - 1 - pad)], fill=fg_rgba, width=stroke_w)
+    draw.line([(w_hi - 1 - pad, pad), (pad, w_hi - 1 - pad)], fill=fg_rgba, width=stroke_w)
+
+    r_cap = stroke_w // 2
+    for px, py in (
+            (pad, pad),
+            (w_hi - 1 - pad, w_hi - 1 - pad),
+            (w_hi - 1 - pad, pad),
+            (pad, w_hi - 1 - pad),
+    ):
+        draw.ellipse([px - r_cap, py - r_cap, px + r_cap, py + r_cap], fill=fg_rgba)
+
+    resized = img.resize((size, size), Image.Resampling.LANCZOS)
+    return ImageTk.PhotoImage(resized)
+
+
 class RoundedPillButton(tk.Label):
     """圆角胶囊按钮组件"""
 
@@ -178,6 +217,10 @@ class PrivacyEditorWindow:
     ACCENT = "#2563EB"
     ACCENT_HOVER = "#1D4ED8"
     BOX_COLOR = "#EF4444"
+    CLOSE_BTN_MAX = 16
+    CLOSE_BTN_MIN = 11
+    CLOSE_RIGHT_PAD = 8
+    CLOSE_V_PAD = 5
 
     def __init__(
             self,
@@ -210,8 +253,11 @@ class PrivacyEditorWindow:
         self.mode_var = tk.StringVar(value="solid")
         self.show_boxes_var = tk.BooleanVar(value=True)
         self.drag_start: Optional[Tuple[int, int]] = None
+        self.pressed_close_idx: Optional[int] = None
+        self.hover_close_idx: Optional[int] = None
         self.temp_rect_id: Optional[int] = None
         self.tk_img: Optional[ImageTk.PhotoImage] = None
+        self._close_icons: List[ImageTk.PhotoImage] = []
         self.mode_buttons: dict[str, RoundedPillButton] = {}
 
         self._status_message: Optional[str] = None
@@ -221,6 +267,7 @@ class PrivacyEditorWindow:
         self._is_closed: bool = False
 
         self.root.bind("<Destroy>", self._on_root_destroy, add="+")
+        self.root.bind("<Configure>", self._on_window_configure, add="+")
 
         self._build_ui()
         self._bind_shortcuts()
@@ -233,6 +280,14 @@ class PrivacyEditorWindow:
             indeterminate=True,
         )
         threading.Thread(target=self._detect_worker, daemon=True).start()
+
+    def _on_window_configure(self, event: Any = None) -> None:
+        if self._is_closed or event is None:
+            return
+        if event.widget not in (self.root, self.canvas):
+            return
+        if self._status_message:
+            self._draw_center_overlay()
 
     def _on_root_destroy(self, event: Any = None) -> None:
         if event is not None and event.widget is not self.root:
@@ -397,7 +452,7 @@ class PrivacyEditorWindow:
 
         tk.Label(
             self.root,
-            text="拖动鼠标添加新打码框  ·  单击红色框线移除误标  ·  Ctrl+Z 撤销  ·  纯本地处理不上传",
+            text="拖动鼠标添加新打码框  ·  点击框右侧 × 删除该框  ·  单击框体移除误标  ·  Ctrl+Z 撤销",
             bg=self.BG_APP,
             fg=self.TEXT_MUTED,
             font=("Microsoft YaHei", 9),
@@ -451,14 +506,38 @@ class PrivacyEditorWindow:
         self._draw_center_overlay()
         self._schedule_progress_tick()
 
+    def _get_overlay_center(self) -> Tuple[int, int, int, int]:
+        """始终以整个软件大框（self.root）的中心为基准，映射到画布坐标系"""
+        root_w = self.root.winfo_width()
+        root_h = self.root.winfo_height()
+        win_w = root_w if root_w > 1 else self.canvas.winfo_width()
+        win_h = root_h if root_h > 1 else self.canvas.winfo_height()
+
+        target_root_x = win_w // 2
+        target_root_y = win_h // 2
+
+        try:
+            root_x = self.root.winfo_rootx()
+            root_y = self.root.winfo_rooty()
+            canvas_x = self.canvas.winfo_rootx()
+            canvas_y = self.canvas.winfo_rooty()
+            cx = (root_x + target_root_x) - canvas_x
+            cy = (root_y + target_root_y) - canvas_y
+        except tk.TclError:
+            cw = self.canvas.winfo_width()
+            ch = self.canvas.winfo_height()
+            cx = (cw if cw > 1 else self.disp_w) // 2
+            cy = (ch if ch > 1 else self.disp_h) // 2
+
+        return cx, cy, win_w, win_h
+
     def _draw_center_overlay(self) -> None:
         self.canvas.delete("status_overlay")
         if not self._status_message:
             return
 
-        cx = self.disp_w // 2
-        cy = self.disp_h // 2
-        card_w = min(340, max(220, self.disp_w - 40))
+        cx, cy, area_w, _ = self._get_overlay_center()
+        card_w = min(340, max(220, area_w - 40))
         card_h = 78
 
         x1 = cx - card_w // 2
@@ -587,6 +666,49 @@ class PrivacyEditorWindow:
         oy = int(max(0, min(self.original_image.height, cy / self.scale)))
         return ox, oy
 
+    def _get_disp_rect_bounds(self, rect: Rect) -> Tuple[int, int, int, int]:
+        x1, y1, x2, y2 = rect
+        dx1 = max(0, min(self.disp_w, int(min(x1, x2) * self.scale)))
+        dy1 = max(0, min(self.disp_h, int(min(y1, y2) * self.scale)))
+        dx2 = max(0, min(self.disp_w, int(max(x1, x2) * self.scale)))
+        dy2 = max(0, min(self.disp_h, int(max(y1, y2) * self.scale)))
+        return dx1, dy1, dx2, dy2
+
+    def _get_close_button_bounds(
+            self, dx1: int, dy1: int, dx2: int, dy2: int
+    ) -> Optional[Tuple[int, int, int, int]]:
+        """叉号位于框内右侧（距右边框 CLOSE_RIGHT_PAD）且垂直居中（上下各留 CLOSE_V_PAD）"""
+        box_w = dx2 - dx1
+        box_h = dy2 - dy1
+        avail_h = box_h - self.CLOSE_V_PAD * 2
+        avail_w = box_w - self.CLOSE_RIGHT_PAD * 2
+        btn_size = min(self.CLOSE_BTN_MAX, avail_h, avail_w)
+        if btn_size < self.CLOSE_BTN_MIN:
+            return None
+
+        bx2 = dx2 - self.CLOSE_RIGHT_PAD
+        bx1 = bx2 - btn_size
+        cy = (dy1 + dy2) // 2
+        by1 = cy - btn_size // 2
+        by2 = by1 + btn_size
+
+        if bx1 <= dx1 + 4 or by1 < dy1 + self.CLOSE_V_PAD or by2 > dy2 - self.CLOSE_V_PAD:
+            return None
+        return bx1, by1, bx2, by2
+
+    def _find_clicked_close_button_index(self, cx: int, cy: int) -> int:
+        if not self.show_boxes_var.get():
+            return -1
+        for idx in range(len(self.rects) - 1, -1, -1):
+            dx1, dy1, dx2, dy2 = self._get_disp_rect_bounds(self.rects[idx])
+            btn_bounds = self._get_close_button_bounds(dx1, dy1, dx2, dy2)
+            if btn_bounds is None:
+                continue
+            bx1, by1, bx2, by2 = btn_bounds
+            if bx1 <= cx <= bx2 and by1 <= cy <= by2:
+                return idx
+        return -1
+
     def _find_clicked_rect_index(self, ox: int, oy: int) -> int:
         for idx in range(len(self.rects) - 1, -1, -1):
             x1, y1, x2, y2 = self.rects[idx]
@@ -599,6 +721,15 @@ class PrivacyEditorWindow:
     def _on_mouse_move(self, event: Any = None) -> None:
         if self.drag_start or event is None:
             return
+        close_idx = self._find_clicked_close_button_index(event.x, event.y)
+        new_hover = close_idx if close_idx != -1 else None
+        if new_hover != self.hover_close_idx:
+            self.hover_close_idx = new_hover
+            if self.show_boxes_var.get():
+                self._render()
+        if close_idx != -1:
+            self.canvas.configure(cursor="hand2")
+            return
         ox, oy = self._to_orig_coords(event.x, event.y)
         hit = self._find_clicked_rect_index(ox, oy)
         self.canvas.configure(cursor="hand2" if hit != -1 else "crosshair")
@@ -606,12 +737,20 @@ class PrivacyEditorWindow:
     def _on_mouse_down(self, event: Any = None) -> None:
         if event is None:
             return
+        close_idx = self._find_clicked_close_button_index(event.x, event.y)
+        if close_idx != -1:
+            self.pressed_close_idx = close_idx
+            self.drag_start = None
+            return
+        self.pressed_close_idx = None
         self.drag_start = (event.x, event.y)
         if self.temp_rect_id:
             self.canvas.delete(self.temp_rect_id)
             self.temp_rect_id = None
 
     def _on_mouse_drag(self, event: Any = None) -> None:
+        if self.pressed_close_idx is not None:
+            return
         if not self.drag_start or event is None:
             return
         x0, y0 = self.drag_start
@@ -625,6 +764,20 @@ class PrivacyEditorWindow:
             )
 
     def _on_mouse_up(self, event: Any = None) -> None:
+        if self.pressed_close_idx is not None:
+            close_idx = self.pressed_close_idx
+            self.pressed_close_idx = None
+            self.hover_close_idx = None
+            if (
+                    event is not None
+                    and self._find_clicked_close_button_index(event.x, event.y) == close_idx
+            ):
+                if 0 <= close_idx < len(self.rects):
+                    self._push_undo()
+                    self.rects.pop(close_idx)
+                    self._render()
+            return
+
         if not self.drag_start or event is None:
             return
         x0, y0 = self.drag_start
@@ -665,15 +818,8 @@ class PrivacyEditorWindow:
         if not self.rects:
             return self._base_disp_image
 
-        # 预览阶段直接在缩放图上打码，避免大图每次重绘都整张原图打码
         disp_rects: List[Rect] = [
-            (
-                int(min(x1, x2) * self.scale),
-                int(min(y1, y2) * self.scale),
-                int(max(x1, x2) * self.scale),
-                int(max(y1, y2) * self.scale),
-            )
-            for (x1, y1, x2, y2) in self.rects
+            self._get_disp_rect_bounds(rect) for rect in self.rects
         ]
         return apply_privacy_masks(
             self._base_disp_image,
@@ -704,8 +850,18 @@ class PrivacyEditorWindow:
         ]
         self.canvas.create_polygon(pts, smooth=True, outline=color, fill="", width=2)
 
+    def _draw_close_button(self, bx1: int, by1: int, bx2: int, by2: int, hover: bool = False) -> None:
+        """在打码框右侧垂直居中绘制圆角抗锯齿关闭叉号"""
+        size = min(bx2 - bx1, by2 - by1)
+        if size < self.CLOSE_BTN_MIN:
+            return
+        icon = _render_close_icon_cached(size=size, hover=hover)
+        self._close_icons.append(icon)
+        self.canvas.create_image(bx1, by1, anchor=tk.NW, image=icon)
+
     def _render(self) -> None:
         self.count_badge.set_text(f"已打码 {len(self.rects)} 处")
+        self._close_icons.clear()
 
         t_start = time.perf_counter()
         display_img = self._get_display_image()
@@ -715,12 +871,12 @@ class PrivacyEditorWindow:
         self.canvas.create_image(0, 0, anchor=tk.NW, image=self.tk_img)
 
         if self.show_boxes_var.get():
-            for (x1, y1, x2, y2) in self.rects:
-                dx1 = int(min(x1, x2) * self.scale)
-                dy1 = int(min(y1, y2) * self.scale)
-                dx2 = int(max(x1, x2) * self.scale)
-                dy2 = int(max(y1, y2) * self.scale)
+            for idx, rect in enumerate(self.rects):
+                dx1, dy1, dx2, dy2 = self._get_disp_rect_bounds(rect)
                 self._draw_rounded_canvas_rect(dx1, dy1, dx2, dy2, r=6, color=self.BOX_COLOR)
+                btn_bounds = self._get_close_button_bounds(dx1, dy1, dx2, dy2)
+                if btn_bounds is not None:
+                    self._draw_close_button(*btn_bounds, hover=(idx == self.hover_close_idx))
 
         if self._status_message:
             self._draw_center_overlay()
