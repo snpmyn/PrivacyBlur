@@ -284,6 +284,8 @@ class PrivacyEditorWindow:
         self._base_disp_image = self.original_image.resize(
             (self.disp_w, self.disp_h), Image.Resampling.BILINEAR
         )
+        self._rendered_img_cache_key: Optional[Tuple[str, Tuple[Rect, ...], int, int]] = None
+        self._cached_display_pil: Optional[Image.Image] = None
 
         self.rects: List[Rect] = []
         self.undo_stack: List[List[Rect]] = []
@@ -306,6 +308,7 @@ class PrivacyEditorWindow:
         self._progress_ratio: float = 0.0
         self._indeterminate_progress: bool = False
         self._anim_after_id: Optional[str] = None
+        self._last_geom: Tuple[int, int, int, int] = (0, 0, 0, 0)
         self._is_closed: bool = False
 
         self.root.bind("<Destroy>", self._on_root_destroy, add="+")
@@ -315,7 +318,7 @@ class PrivacyEditorWindow:
         self._bind_shortcuts()
         self._sync_mode_buttons()
         self._sync_auto_ocr_button()
-        self._render()
+        self._render(force_image=True)
 
         if self.auto_ocr_enabled:
             self._start_ocr_detection(message="正在加载 OCR 模型并识别敏感信息…")
@@ -325,6 +328,18 @@ class PrivacyEditorWindow:
             return
         if event.widget not in (self.root, self.canvas):
             return
+        try:
+            geom = (
+                self.root.winfo_width(),
+                self.root.winfo_height(),
+                self.canvas.winfo_width(),
+                self.canvas.winfo_height(),
+            )
+        except tk.TclError:
+            return
+        if geom == self._last_geom:
+            return
+        self._last_geom = geom
         if self._status_message:
             self._draw_center_overlay()
 
@@ -439,6 +454,8 @@ class PrivacyEditorWindow:
         )
         self.box_toggle_btn.pack(side=tk.LEFT, padx=3)
 
+        tk.Frame(toolbar, bg="#E2E8F0", width=1, height=22).pack(side=tk.LEFT, padx=10)
+
         RoundedPillButton(
             toolbar,
             text="截图",
@@ -520,8 +537,17 @@ class PrivacyEditorWindow:
         self.count_badge.unbind("<Button-1>")
         self.count_badge.pack(side=tk.RIGHT, padx=(0, 8))
 
+        tk.Label(
+            self.root,
+            text="拖动鼠标添加新打码框  ·  点击“一键 OCR 打码”自动识别  ·  点击框右侧 × 删除该框  ·  Ctrl+Z 撤销",
+            bg=self.BG_APP,
+            fg=self.TEXT_MUTED,
+            font=("Microsoft YaHei", 9),
+            pady=8,
+        ).pack(side=tk.BOTTOM, fill=tk.X)
+
         canvas_wrap = tk.Frame(self.root, bg=self.BG_APP, padx=16)
-        canvas_wrap.pack()
+        canvas_wrap.pack(fill=tk.BOTH, expand=True)
 
         self.canvas = tk.Canvas(
             canvas_wrap,
@@ -531,21 +557,12 @@ class PrivacyEditorWindow:
             highlightthickness=1,
             highlightbackground="#CBD5E1",
         )
-        self.canvas.pack()
+        self.canvas.place(relx=0.5, rely=0.5, anchor=tk.CENTER, width=self.disp_w, height=self.disp_h)
 
         self.canvas.bind("<ButtonPress-1>", self._on_mouse_down)
         self.canvas.bind("<B1-Motion>", self._on_mouse_drag)
         self.canvas.bind("<ButtonRelease-1>", self._on_mouse_up)
         self.canvas.bind("<Motion>", self._on_mouse_move)
-
-        tk.Label(
-            self.root,
-            text="拖动鼠标添加新打码框  ·  点击“一键 OCR 打码”自动识别  ·  点击框右侧 × 删除该框  ·  Ctrl+Z 撤销",
-            bg=self.BG_APP,
-            fg=self.TEXT_MUTED,
-            font=("Microsoft YaHei", 9),
-            pady=8,
-        ).pack(fill=tk.X)
 
     def _bind_shortcuts(self) -> None:
         self.root.bind("<Control-z>", lambda _e: self._undo())
@@ -606,7 +623,6 @@ class PrivacyEditorWindow:
         if captured is None or self._is_closed:
             return
 
-        # 取消任何仍在进行的旧图片 OCR 结果回写
         self._detect_seq += 1
         self._ocr_running = False
         self._hide_center_progress()
@@ -623,7 +639,10 @@ class PrivacyEditorWindow:
         self._base_disp_image = self.original_image.resize(
             (self.disp_w, self.disp_h), Image.Resampling.BILINEAR
         )
+        self._rendered_img_cache_key = None
+        self._cached_display_pil = None
         self.canvas.configure(width=self.disp_w, height=self.disp_h)
+        self.canvas.place(relx=0.5, rely=0.5, anchor=tk.CENTER, width=self.disp_w, height=self.disp_h)
 
         self.rects = []
         self.undo_stack = []
@@ -632,7 +651,7 @@ class PrivacyEditorWindow:
         self.hover_close_idx = None
         self.temp_rect_id = None
 
-        self._render()
+        self._render(force_image=True)
 
         if self.auto_ocr_enabled:
             self._start_ocr_detection(message="正在识别新截图中的敏感信息…")
@@ -785,7 +804,7 @@ class PrivacyEditorWindow:
     def _set_mode(self, mode: str) -> None:
         self.mode_var.set(mode)
         self._sync_mode_buttons()
-        self._render()
+        self._render(force_image=True)
 
     def _sync_mode_buttons(self) -> None:
         current = self.mode_var.get()
@@ -796,7 +815,7 @@ class PrivacyEditorWindow:
         next_state = not self.show_boxes_var.get()
         self.show_boxes_var.set(next_state)
         self.box_toggle_btn.set_text("隐藏框线" if next_state else "显示框线")
-        self._render()
+        self._render(force_image=False)
 
     def _detect_worker(self, seq: int, target_image: Image.Image) -> None:
         if self._is_closed or seq != self._detect_seq:
@@ -828,7 +847,7 @@ class PrivacyEditorWindow:
                     merged.append(r)
                     existing_set.add(r)
             self.rects = merged
-        self._render()
+        self._render(force_image=True)
 
     def _push_undo(self) -> None:
         self.undo_stack.append(list(self.rects))
@@ -837,14 +856,14 @@ class PrivacyEditorWindow:
         if not self.undo_stack:
             return
         self.rects = self.undo_stack.pop()
-        self._render()
+        self._render(force_image=True)
 
     def _clear_all(self) -> None:
         if not self.rects:
             return
         self._push_undo()
         self.rects = []
-        self._render()
+        self._render(force_image=True)
 
     def _to_orig_coords(self, cx: int, cy: int) -> Tuple[int, int]:
         ox = int(max(0, min(self.original_image.width, cx / self.scale)))
@@ -911,7 +930,7 @@ class PrivacyEditorWindow:
         if new_hover != self.hover_close_idx:
             self.hover_close_idx = new_hover
             if self.show_boxes_var.get():
-                self._render()
+                self._render(force_image=False)
         if close_idx != -1:
             self.canvas.configure(cursor="hand2")
             return
@@ -960,7 +979,7 @@ class PrivacyEditorWindow:
                 if 0 <= close_idx < len(self.rects):
                     self._push_undo()
                     self.rects.pop(close_idx)
-                    self._render()
+                    self._render(force_image=True)
             return
 
         if not self.drag_start or event is None:
@@ -980,7 +999,7 @@ class PrivacyEditorWindow:
             if hit_idx != -1:
                 self._push_undo()
                 self.rects.pop(hit_idx)
-                self._render()
+                self._render(force_image=True)
             return
 
         ox1, oy1 = self._to_orig_coords(x0, y0)
@@ -990,7 +1009,7 @@ class PrivacyEditorWindow:
         if right - left >= 5 and bottom - top >= 5:
             self._push_undo()
             self.rects.append((left, top, right, bottom))
-            self._render()
+            self._render(force_image=True)
 
     def _get_processed_original(self) -> Image.Image:
         return apply_privacy_masks(
@@ -999,18 +1018,26 @@ class PrivacyEditorWindow:
             mode=self.mode_var.get(),
         )
 
-    def _get_display_image(self) -> Image.Image:
-        if not self.rects:
-            return self._base_disp_image
+    def _get_display_image(self, force_image: bool = False) -> Tuple[Image.Image, bool]:
+        cache_key = (self.mode_var.get(), tuple(self.rects), self.disp_w, self.disp_h)
+        if not force_image and cache_key == self._rendered_img_cache_key and self._cached_display_pil is not None:
+            return self._cached_display_pil, False
 
-        disp_rects: List[Rect] = [
-            self._get_disp_rect_bounds(rect) for rect in self.rects
-        ]
-        return apply_privacy_masks(
-            self._base_disp_image,
-            disp_rects,
-            mode=self.mode_var.get(),
-        )
+        if not self.rects:
+            result = self._base_disp_image
+        else:
+            disp_rects: List[Rect] = [
+                self._get_disp_rect_bounds(rect) for rect in self.rects
+            ]
+            result = apply_privacy_masks(
+                self._base_disp_image,
+                disp_rects,
+                mode=self.mode_var.get(),
+            )
+
+        self._rendered_img_cache_key = cache_key
+        self._cached_display_pil = result
+        return result, True
 
     def _draw_rounded_canvas_rect(
             self, x1: int, y1: int, x2: int, y2: int, r: int = 6, color: str = "#EF4444"
@@ -1020,7 +1047,7 @@ class PrivacyEditorWindow:
             return
         r = min(r, w // 2, h // 2)
         if r <= 1:
-            self.canvas.create_rectangle(x1, y1, x2, y2, outline=color, width=2)
+            self.canvas.create_rectangle(x1, y1, x2, y2, outline=color, width=2, tags="mask_overlay")
             return
         pts = [
             x1 + r, y1,
@@ -1033,7 +1060,7 @@ class PrivacyEditorWindow:
             x1, y1 + r,
             x1, y1,
         ]
-        self.canvas.create_polygon(pts, smooth=True, outline=color, fill="", width=2)
+        self.canvas.create_polygon(pts, smooth=True, outline=color, fill="", width=2, tags="mask_overlay")
 
     def _draw_close_button(self, bx1: int, by1: int, bx2: int, by2: int, hover: bool = False) -> None:
         """在打码框右侧垂直居中绘制圆角抗锯齿关闭叉号"""
@@ -1042,18 +1069,22 @@ class PrivacyEditorWindow:
             return
         icon = _render_close_icon_cached(size=size, hover=hover)
         self._close_icons.append(icon)
-        self.canvas.create_image(bx1, by1, anchor=tk.NW, image=icon)
+        self.canvas.create_image(bx1, by1, anchor=tk.NW, image=icon, tags="mask_overlay")
 
-    def _render(self) -> None:
+    def _render(self, force_image: bool = False) -> None:
         self.count_badge.set_text(f"已打码 {len(self.rects)} 处")
-        self._close_icons.clear()
 
         t_start = time.perf_counter()
-        display_img = self._get_display_image()
-        self.tk_img = ImageTk.PhotoImage(display_img)
+        display_img, rebuilt = self._get_display_image(force_image=force_image)
 
-        self.canvas.delete("all")
-        self.canvas.create_image(0, 0, anchor=tk.NW, image=self.tk_img)
+        if rebuilt or self.tk_img is None:
+            self.tk_img = ImageTk.PhotoImage(display_img)
+            self.canvas.delete("base_img")
+            self.canvas.create_image(0, 0, anchor=tk.NW, image=self.tk_img, tags="base_img")
+            self.canvas.tag_lower("base_img")
+
+        self.canvas.delete("mask_overlay")
+        self._close_icons.clear()
 
         if self.show_boxes_var.get():
             for idx, rect in enumerate(self.rects):
@@ -1067,7 +1098,7 @@ class PrivacyEditorWindow:
             self._draw_center_overlay()
 
         elapsed_ms = (time.perf_counter() - t_start) * 1000
-        if elapsed_ms > 250 and not self._status_message:
+        if rebuilt and elapsed_ms > 250 and not self._status_message:
             self._show_center_progress(
                 message=f"图片渲染完成（{elapsed_ms:.0f} ms）",
                 progress=1.0,
