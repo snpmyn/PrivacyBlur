@@ -381,6 +381,7 @@ def _render_pill_rgba_cached(
         font_size: int,
         bold: bool,
         border_color: Optional[RgbaColor],
+        border_width: int = 1,
         icon_name: Optional[str] = None,
         icon_size: int = 16,
         scale: int = 2,
@@ -390,12 +391,13 @@ def _render_pill_rgba_cached(
     img = Image.new("RGBA", (w_hi, h_hi), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
+    outline_w = max(1, int(round(border_width * scale))) if border_color else 0
     draw.rounded_rectangle(
         [0, 0, w_hi - 1, h_hi - 1],
         radius=r_hi,
         fill=bg_color,
         outline=border_color,
-        width=max(1, scale) if border_color else 0,
+        width=outline_w,
     )
 
     if icon_name:
@@ -502,6 +504,7 @@ class RoundedPillButton(tk.Label):
             fg_hex: str = "#1F2937",
             active_fg_hex: Optional[str] = None,
             border_hex: Optional[str] = "#E2E8F0",
+            border_width: int = 1,
             font_size: int = 13,
             bold: bool = False,
             parent_bg: str = "#F5F7FA",
@@ -520,6 +523,7 @@ class RoundedPillButton(tk.Label):
         self.fg_rgba = _hex_to_rgba(fg_hex)
         self.active_fg_rgba = _hex_to_rgba(active_fg_hex) if active_fg_hex else self.fg_rgba
         self.border_rgba = _hex_to_rgba(border_hex) if border_hex else None
+        self.border_width = max(1, int(border_width))
         self.font_size = font_size
         self.bold = bold
         self.icon_name = icon_name
@@ -596,6 +600,7 @@ class RoundedPillButton(tk.Label):
             font_size=self.font_size,
             bold=self.bold,
             border_color=border,
+            border_width=self.border_width,
             icon_name=self.icon_name,
             icon_size=self.icon_size,
         )
@@ -1227,6 +1232,7 @@ class PrivacyEditorWindow:
             fg_hex="#A50E0E",
             active_fg_hex="#FFFFFF",
             border_hex="#F6AEA9",
+            border_width=2,
             font_size=12,
             bold=True,
             parent_bg=self.BG_CARD,
@@ -1248,6 +1254,7 @@ class PrivacyEditorWindow:
             fg_hex="#174EA6",
             active_fg_hex="#FFFFFF",
             border_hex="#AECBFA",
+            border_width=2,
             font_size=12,
             bold=True,
             parent_bg=self.BG_CARD,
@@ -1270,6 +1277,7 @@ class PrivacyEditorWindow:
             fg_hex="#137333",
             active_fg_hex="#FFFFFF",
             border_hex="#A8DAB5",
+            border_width=2,
             font_size=12,
             bold=True,
             parent_bg=self.BG_CARD,
@@ -1292,6 +1300,7 @@ class PrivacyEditorWindow:
             fg_hex="#B06000",
             active_fg_hex="#FFFFFF",
             border_hex="#FDE293",
+            border_width=2,
             font_size=12,
             bold=True,
             parent_bg=self.BG_CARD,
@@ -1314,6 +1323,7 @@ class PrivacyEditorWindow:
             hover_hex="#E2E8F0",
             fg_hex=self.TEXT_PRIMARY,
             border_hex="#CBD5E1",
+            border_width=1,
             font_size=11,
             bold=True,
             parent_bg=self.BG_CARD,
@@ -1332,6 +1342,7 @@ class PrivacyEditorWindow:
             hover_hex="#E2E8F0",
             fg_hex=self.TEXT_PRIMARY,
             border_hex="#CBD5E1",
+            border_width=1,
             font_size=11,
             bold=True,
             parent_bg=self.BG_CARD,
@@ -1351,6 +1362,7 @@ class PrivacyEditorWindow:
             hover_hex=init_col,
             fg_hex=_pick_contrasting_fg_hex(init_col),
             border_hex="#CBD5E1",
+            border_width=1,
             font_size=11,
             bold=True,
             parent_bg=self.BG_CARD,
@@ -1373,6 +1385,7 @@ class PrivacyEditorWindow:
             fg_hex=self.ACCENT,
             active_fg_hex="#FFFFFF",
             border_hex="#BFDBFE",
+            border_width=2,
             font_size=12,
             bold=True,
             parent_bg=self.BG_CARD,
@@ -1392,6 +1405,7 @@ class PrivacyEditorWindow:
             hover_hex="#DCFCE7",
             fg_hex="#15803D",
             border_hex="#BBF7D0",
+            border_width=2,
             font_size=12,
             bold=True,
             parent_bg=self.BG_CARD,
@@ -1410,6 +1424,7 @@ class PrivacyEditorWindow:
             hover_hex="#F1F5F9",
             fg_hex=self.TEXT_PRIMARY,
             border_hex="#CBD5E1",
+            border_width=2,
             font_size=12,
             parent_bg=self.BG_CARD,
         )
@@ -1427,6 +1442,7 @@ class PrivacyEditorWindow:
             hover_hex="#FEE2E2",
             fg_hex="#DC2626",
             border_hex="#FECACA",
+            border_width=2,
             font_size=12,
             parent_bg=self.BG_CARD,
         )
@@ -1443,7 +1459,8 @@ class PrivacyEditorWindow:
             bg_hex=self.ACCENT,
             hover_hex=self.ACCENT_HOVER,
             fg_hex="#FFFFFF",
-            border_hex=None,
+            border_hex="#1E40AF",
+            border_width=2,
             font_size=13,
             bold=True,
             parent_bg=self.BG_CARD,
@@ -1462,6 +1479,7 @@ class PrivacyEditorWindow:
             hover_hex="#F1F5F9",
             fg_hex=self.TEXT_MUTED,
             border_hex=None,
+            border_width=1,
             font_size=12,
             bold=True,
             parent_bg=self.BG_CARD,
