@@ -244,7 +244,6 @@ def _render_tool_glyph_cached(
     draw = ImageDraw.Draw(img)
 
     if glyph == "box":
-        # 优化后的选框图标：清晰圆润矩形主框 + 四个锐利角向缩进定位角标（crop/selection 视觉）
         outer_pad = 3.2 * scale
         left, top, right, bottom = outer_pad, outer_pad, w_hi - outer_pad, w_hi - outer_pad
         frame_stroke = max(1.6, 1.55 * scale)
@@ -252,7 +251,6 @@ def _render_tool_glyph_cached(
         rad = 2.2 * scale
         arm = 3.5 * scale
 
-        # 柔和完整圆角外框，提供清晰的边界感
         soft_fg = (fg_color[0], fg_color[1], fg_color[2], max(95, int(fg_color[3] * 0.48)))
         draw.rounded_rectangle(
             [left, top, right, bottom],
@@ -261,8 +259,6 @@ def _render_tool_glyph_cached(
             width=max(1, int(round(frame_stroke))),
         )
 
-        # 四个角向加粗定位角标（左上、右上、右下、左下）
-        # 左上角
         _draw_round_caps_line(draw, (left, top + arm), (left, top + rad), fg_color, corner_stroke)
         _draw_round_caps_line(draw, (left + rad, top), (left + arm, top), fg_color, corner_stroke)
         draw.arc(
@@ -273,7 +269,6 @@ def _render_tool_glyph_cached(
             width=max(1, int(round(corner_stroke))),
         )
 
-        # 右上角
         _draw_round_caps_line(draw, (right - arm, top), (right - rad, top), fg_color, corner_stroke)
         _draw_round_caps_line(draw, (right, top + rad), (right, top + arm), fg_color, corner_stroke)
         draw.arc(
@@ -284,7 +279,6 @@ def _render_tool_glyph_cached(
             width=max(1, int(round(corner_stroke))),
         )
 
-        # 右下角
         _draw_round_caps_line(
             draw, (right, bottom - arm), (right, bottom - rad), fg_color, corner_stroke
         )
@@ -299,7 +293,6 @@ def _render_tool_glyph_cached(
             width=max(1, int(round(corner_stroke))),
         )
 
-        # 左下角
         _draw_round_caps_line(
             draw, (left + arm, bottom), (left + rad, bottom), fg_color, corner_stroke
         )
@@ -315,7 +308,6 @@ def _render_tool_glyph_cached(
         )
 
     elif glyph == "text":
-        # 优雅排版 "T" 字母 + 底部细基线
         stroke_main = max(2.2, 2.2 * scale)
         stroke_sub = max(1.4, 1.35 * scale)
         top_y = 3.2 * scale
@@ -342,7 +334,6 @@ def _render_tool_glyph_cached(
         )
 
     elif glyph == "arrow":
-        # 优化后的斜向指示箭头：更均衡的箭头比例与饱满头部，视觉更挺拔利落
         start_x = 3.4 * scale
         start_y = w_hi - 3.6 * scale
         end_x = w_hi - 3.3 * scale
@@ -1008,7 +999,6 @@ class PrivacyEditorWindow:
         self.mask_shape: str = str(prefs["mask_shape"])
         self.mode_var = tk.StringVar(value=str(prefs["mask_mode"]))
         self.mask_color_var = tk.StringVar(value=str(prefs["mask_color"]))
-        self.show_boxes_var = tk.BooleanVar(value=True)
 
         # 启动或重新打开时重置为“打码”
         self.active_tool: str = DEFAULT_ACTIVE_TOOL
@@ -1378,24 +1368,6 @@ class PrivacyEditorWindow:
             parent_bg=self.BG_CARD,
         )
         self.ocr_btn.pack(side=tk.LEFT, padx=2)
-
-        self.box_toggle_btn = RoundedPillButton(
-            toolbar,
-            text="隐藏框线",
-            command=self._toggle_boxes,
-            width=78,
-            height=32,
-            radius=16,
-            bg_hex="#F8FAFC",
-            hover_hex="#E2E8F0",
-            fg_hex=self.TEXT_PRIMARY,
-            border_hex="#CBD5E1",
-            font_size=12,
-            bold=True,
-            parent_bg=self.BG_CARD,
-        )
-        self.box_toggle_btn.pack(side=tk.LEFT, padx=2)
-        self._locked_buttons.append(self.box_toggle_btn)
 
         _ToolbarDivider(toolbar, self.BG_CARD, height=32).pack(side=tk.LEFT, padx=2)
 
@@ -1869,14 +1841,6 @@ class PrivacyEditorWindow:
         self.selected_text_idx = len(self.texts) - 1
         self._render(force_image=True)
 
-    def _toggle_boxes(self) -> None:
-        if self._ocr_running:
-            return
-        next_state = not self.show_boxes_var.get()
-        self.show_boxes_var.set(next_state)
-        self.box_toggle_btn.set_text("隐藏框线" if next_state else "显示框线")
-        self._render(force_image=False)
-
     def _detect_worker(self, seq: int, target_image: Image.Image) -> None:
         new_rects: List[Rect] = []
         try:
@@ -2169,8 +2133,6 @@ class PrivacyEditorWindow:
         return bx1, by1, bx2, by2
 
     def _find_clicked_close_button_index(self, cx: int, cy: int) -> int:
-        if not self.show_boxes_var.get():
-            return -1
         for idx in range(len(self.rects) - 1, -1, -1):
             dx1, dy1, dx2, dy2 = self._get_disp_rect_bounds(self.rects[idx])
             btn_bounds = self._get_close_button_bounds(dx1, dy1, dx2, dy2)
@@ -2241,8 +2203,7 @@ class PrivacyEditorWindow:
         new_hover = close_idx if close_idx != -1 else None
         if new_hover != self.hover_close_idx:
             self.hover_close_idx = new_hover
-            if self.show_boxes_var.get():
-                self._redraw_overlays_only()
+            self._redraw_overlays_only()
         if close_idx != -1:
             self.canvas.configure(cursor="hand2")
             return
@@ -2910,32 +2871,6 @@ class PrivacyEditorWindow:
         self._cached_display_pil = result
         return result, True
 
-    def _draw_shape_outline_on_canvas(
-            self, x1: int, y1: int, x2: int, y2: int, color: str, width: int
-    ) -> None:
-        if x2 - x1 <= 2 or y2 - y1 <= 2:
-            return
-        if self.mask_shape in ("ellipse", "circle"):
-            self.canvas.create_oval(x1, y1, x2, y2, outline=color, width=width, tags="mask_overlay")
-        elif self.mask_shape == "round_rect":
-            r = max(4, min(20, min(x2 - x1, y2 - y1) // 4))
-            pts = [
-                x1 + r, y1,
-                x2 - r, y1,
-                x2, y1, x2, y1 + r,
-                x2, y2 - r,
-                x2, y2, x2 - r, y2,
-                x1 + r, y2,
-                x1, y2, x1, y2 - r,
-                x1, y1 + r,
-                x1, y1,
-            ]
-            self.canvas.create_polygon(
-                pts, smooth=True, outline=color, fill="", width=width, tags="mask_overlay"
-            )
-        else:
-            self.canvas.create_rectangle(x1, y1, x2, y2, outline=color, width=width, tags="mask_overlay")
-
     def _draw_close_button(self, bx1: int, by1: int, bx2: int, by2: int, hover: bool = False) -> None:
         size = min(bx2 - bx1, by2 - by1)
         if size < self.CLOSE_BTN_MIN:
@@ -2962,16 +2897,12 @@ class PrivacyEditorWindow:
         self.canvas.delete("mask_overlay")
         self._close_icons.clear()
 
-        if self.show_boxes_var.get():
-            for idx, rect in enumerate(self.rects):
-                dx1, dy1, dx2, dy2 = self._get_disp_rect_bounds(rect)
-                is_selected = idx == self.selected_idx
-                color = self.SELECTED_BOX_COLOR if is_selected else self.BOX_COLOR
-                line_w = 3 if is_selected else 2
-                self._draw_shape_outline_on_canvas(dx1, dy1, dx2, dy2, color=color, width=line_w)
-                btn_bounds = self._get_close_button_bounds(dx1, dy1, dx2, dy2)
-                if btn_bounds is not None:
-                    self._draw_close_button(*btn_bounds, hover=(idx == self.hover_close_idx))
+        # 打码区域默认无外部线框，仅保留可点击删除的叉号徽标
+        for idx, rect in enumerate(self.rects):
+            dx1, dy1, dx2, dy2 = self._get_disp_rect_bounds(rect)
+            btn_bounds = self._get_close_button_bounds(dx1, dy1, dx2, dy2)
+            if btn_bounds is not None:
+                self._draw_close_button(*btn_bounds, hover=(idx == self.hover_close_idx))
 
         if self.selected_box_idx is not None and 0 <= self.selected_box_idx < len(self.boxes):
             b = self.boxes[self.selected_box_idx]
