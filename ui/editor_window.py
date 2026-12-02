@@ -1,7 +1,9 @@
+import json
 import threading
 import time
 import tkinter as tk
 from functools import lru_cache, partial
+from pathlib import Path
 from tkinter import messagebox
 from typing import Any, Callable, List, Optional, Tuple, Union
 
@@ -16,6 +18,28 @@ Rect = Tuple[int, int, int, int]
 BoxWithLabel = Tuple[int, int, int, int, str]
 FontType = Union[ImageFont.FreeTypeFont, ImageFont.ImageFont]
 RgbaColor = Tuple[int, int, int, int]
+
+_PREFS_PATH = Path.home() / ".privacy_masker_prefs.json"
+
+
+def _load_auto_ocr_pref(default: bool = False) -> bool:
+    try:
+        if not _PREFS_PATH.exists():
+            return default
+        data = json.loads(_PREFS_PATH.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("auto_ocr"), bool):
+            return data["auto_ocr"]
+    except (OSError, ValueError, TypeError):
+        pass
+    return default
+
+
+def _save_auto_ocr_pref(auto_ocr: bool) -> None:
+    try:
+        payload = {"auto_ocr": bool(auto_ocr)}
+        _PREFS_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        pass
 
 
 @lru_cache(maxsize=16)
@@ -169,6 +193,19 @@ class RoundedPillButton(tk.Label):
         self.text = text
         self._refresh_photo()
 
+    def set_palette(
+            self,
+            bg_hex: str,
+            hover_hex: str,
+            fg_hex: str,
+            border_hex: Optional[str] = None,
+    ) -> None:
+        self.bg_rgba = self._hex_to_rgba(bg_hex)
+        self.hover_rgba = self._hex_to_rgba(hover_hex)
+        self.fg_rgba = self._hex_to_rgba(fg_hex)
+        self.border_rgba = self._hex_to_rgba(border_hex) if border_hex else None
+        self._refresh_photo()
+
     def _refresh_photo(self) -> None:
         if self._is_active and self.active_rgba is not None:
             bg = self.active_rgba
@@ -253,6 +290,8 @@ class PrivacyEditorWindow:
 
         self.mode_var = tk.StringVar(value="solid")
         self.show_boxes_var = tk.BooleanVar(value=True)
+        self.auto_ocr_enabled = _load_auto_ocr_pref(default=False)
+
         self.drag_start: Optional[Tuple[int, int]] = None
         self.pressed_close_idx: Optional[int] = None
         self.hover_close_idx: Optional[int] = None
@@ -261,6 +300,8 @@ class PrivacyEditorWindow:
         self._close_icons: List[ImageTk.PhotoImage] = []
         self.mode_buttons: dict[str, RoundedPillButton] = {}
 
+        self._ocr_running: bool = False
+        self._detect_seq: int = 0
         self._status_message: Optional[str] = None
         self._progress_ratio: float = 0.0
         self._indeterminate_progress: bool = False
@@ -273,14 +314,11 @@ class PrivacyEditorWindow:
         self._build_ui()
         self._bind_shortcuts()
         self._sync_mode_buttons()
+        self._sync_auto_ocr_button()
         self._render()
 
-        self._show_center_progress(
-            message="正在加载 OCR 模型并识别敏感信息…",
-            progress=0.15,
-            indeterminate=True,
-        )
-        threading.Thread(target=self._detect_worker, daemon=True).start()
+        if self.auto_ocr_enabled:
+            self._start_ocr_detection(message="正在加载 OCR 模型并识别敏感信息…")
 
     def _on_window_configure(self, event: Any = None) -> None:
         if self._is_closed or event is None:
@@ -349,19 +387,52 @@ class PrivacyEditorWindow:
             btn.pack(side=tk.LEFT, padx=3)
             self.mode_buttons[val] = btn
 
-        tk.Frame(toolbar, bg="#E2E8F0", width=1, height=22).pack(side=tk.LEFT, padx=12)
+        tk.Frame(toolbar, bg="#E2E8F0", width=1, height=22).pack(side=tk.LEFT, padx=10)
 
-        self.box_toggle_btn = RoundedPillButton(
+        RoundedPillButton(
             toolbar,
-            text="隐藏框线",
-            command=self._toggle_boxes,
-            width=86,
+            text="一键 OCR 打码",
+            command=self._on_manual_ocr_click,
+            width=106,
             height=32,
             radius=16,
             bg_hex="#EFF6FF",
             hover_hex="#DBEAFE",
             fg_hex=self.ACCENT,
             border_hex="#BFDBFE",
+            font_size=12,
+            bold=True,
+            parent_bg=self.BG_CARD,
+        ).pack(side=tk.LEFT, padx=3)
+
+        self.auto_ocr_btn = RoundedPillButton(
+            toolbar,
+            text="自动 OCR：关",
+            command=self._toggle_auto_ocr,
+            width=106,
+            height=32,
+            radius=16,
+            bg_hex="#F8FAFC",
+            hover_hex="#E2E8F0",
+            fg_hex=self.TEXT_MUTED,
+            border_hex="#CBD5E1",
+            font_size=12,
+            bold=True,
+            parent_bg=self.BG_CARD,
+        )
+        self.auto_ocr_btn.pack(side=tk.LEFT, padx=3)
+
+        self.box_toggle_btn = RoundedPillButton(
+            toolbar,
+            text="隐藏框线",
+            command=self._toggle_boxes,
+            width=82,
+            height=32,
+            radius=16,
+            bg_hex="#F8FAFC",
+            hover_hex="#E2E8F0",
+            fg_hex=self.TEXT_PRIMARY,
+            border_hex="#CBD5E1",
             font_size=12,
             bold=True,
             parent_bg=self.BG_CARD,
@@ -388,7 +459,7 @@ class PrivacyEditorWindow:
             toolbar,
             text="撤销",
             command=self._undo,
-            width=64,
+            width=62,
             height=32,
             radius=16,
             bg_hex="#FFFFFF",
@@ -403,7 +474,7 @@ class PrivacyEditorWindow:
             toolbar,
             text="清空",
             command=self._clear_all,
-            width=64,
+            width=62,
             height=32,
             radius=16,
             bg_hex="#FFF5F5",
@@ -418,7 +489,7 @@ class PrivacyEditorWindow:
             toolbar,
             text="复制并完成",
             command=self._copy_and_close,
-            width=116,
+            width=114,
             height=34,
             radius=17,
             bg_hex=self.ACCENT,
@@ -434,7 +505,7 @@ class PrivacyEditorWindow:
             toolbar,
             text="已打码 0 处",
             command=lambda: None,
-            width=96,
+            width=94,
             height=30,
             radius=15,
             bg_hex="#F1F5F9",
@@ -447,7 +518,7 @@ class PrivacyEditorWindow:
         )
         self.count_badge.configure(cursor="arrow")
         self.count_badge.unbind("<Button-1>")
-        self.count_badge.pack(side=tk.RIGHT, padx=(0, 10))
+        self.count_badge.pack(side=tk.RIGHT, padx=(0, 8))
 
         canvas_wrap = tk.Frame(self.root, bg=self.BG_APP, padx=16)
         canvas_wrap.pack()
@@ -469,7 +540,7 @@ class PrivacyEditorWindow:
 
         tk.Label(
             self.root,
-            text="拖动鼠标添加新打码框  ·  点击框右侧 × 删除该框  ·  单击框体移除误标  ·  Ctrl+Z 撤销",
+            text="拖动鼠标添加新打码框  ·  点击“一键 OCR 打码”自动识别  ·  点击框右侧 × 删除该框  ·  Ctrl+Z 撤销",
             bg=self.BG_APP,
             fg=self.TEXT_MUTED,
             font=("Microsoft YaHei", 9),
@@ -480,12 +551,65 @@ class PrivacyEditorWindow:
         self.root.bind("<Control-z>", lambda _e: self._undo())
         self.root.bind("<Control-Z>", lambda _e: self._undo())
 
+    def _sync_auto_ocr_button(self) -> None:
+        if self.auto_ocr_enabled:
+            self.auto_ocr_btn.set_text("自动 OCR：开")
+            self.auto_ocr_btn.set_palette(
+                bg_hex="#ECFDF5",
+                hover_hex="#D1FAE5",
+                fg_hex="#047857",
+                border_hex="#A7F3D0",
+            )
+        else:
+            self.auto_ocr_btn.set_text("自动 OCR：关")
+            self.auto_ocr_btn.set_palette(
+                bg_hex="#F8FAFC",
+                hover_hex="#E2E8F0",
+                fg_hex=self.TEXT_MUTED,
+                border_hex="#CBD5E1",
+            )
+
+    def _toggle_auto_ocr(self) -> None:
+        self.auto_ocr_enabled = not self.auto_ocr_enabled
+        _save_auto_ocr_pref(self.auto_ocr_enabled)
+        self._sync_auto_ocr_button()
+        if self.auto_ocr_enabled and not self.rects and not self._ocr_running:
+            self._start_ocr_detection(message="正在加载 OCR 模型并识别敏感信息…")
+
+    def _on_manual_ocr_click(self) -> None:
+        if self._ocr_running:
+            return
+        self._start_ocr_detection(message="正在识别当前图片中的敏感信息…")
+
+    def _start_ocr_detection(self, message: str = "正在识别敏感信息…") -> None:
+        if self._is_closed:
+            return
+        self._detect_seq += 1
+        seq = self._detect_seq
+        snapshot_img = self.original_image.copy()
+        self._ocr_running = True
+        self._show_center_progress(
+            message=message,
+            progress=0.15,
+            indeterminate=True,
+        )
+        threading.Thread(
+            target=self._detect_worker,
+            args=(seq, snapshot_img),
+            daemon=True,
+        ).start()
+
     def _capture_new_region(self) -> None:
         if self._is_closed:
             return
         captured = capture_screen_region(self.root, hide_window=self.root)
         if captured is None or self._is_closed:
             return
+
+        # 取消任何仍在进行的旧图片 OCR 结果回写
+        self._detect_seq += 1
+        self._ocr_running = False
+        self._hide_center_progress()
 
         self.original_image = captured.convert("RGB")
         max_w, max_h = 1120, 700
@@ -509,12 +633,9 @@ class PrivacyEditorWindow:
         self.temp_rect_id = None
 
         self._render()
-        self._show_center_progress(
-            message="正在识别新截图中的敏感信息…",
-            progress=0.15,
-            indeterminate=True,
-        )
-        threading.Thread(target=self._detect_worker, daemon=True).start()
+
+        if self.auto_ocr_enabled:
+            self._start_ocr_detection(message="正在识别新截图中的敏感信息…")
 
     def _show_center_progress(
             self,
@@ -677,25 +798,36 @@ class PrivacyEditorWindow:
         self.box_toggle_btn.set_text("隐藏框线" if next_state else "显示框线")
         self._render()
 
-    def _detect_worker(self) -> None:
-        if self._is_closed:
+    def _detect_worker(self, seq: int, target_image: Image.Image) -> None:
+        if self._is_closed or seq != self._detect_seq:
             return
         detector = self.detector or PrivacyDetector()
-        if self._is_closed:
+        if self._is_closed or seq != self._detect_seq:
             return
-        detected: List[BoxWithLabel] = detector.detect(self.original_image)
+        detected: List[BoxWithLabel] = detector.detect(target_image)
         new_rects = [(x1, y1, x2, y2) for (x1, y1, x2, y2, _) in detected]
         try:
             if not self._is_closed and self.root.winfo_exists():
-                self.root.after(0, partial(self._apply_detected_rects, new_rects))
+                self.root.after(0, partial(self._apply_detected_rects, seq, new_rects))
         except tk.TclError:
             pass
 
-    def _apply_detected_rects(self, detected_rects: List[Rect]) -> None:
+    def _apply_detected_rects(self, seq: int, detected_rects: List[Rect]) -> None:
+        if seq != self._detect_seq:
+            return
+        self._ocr_running = False
         if self._is_closed or not self.root.winfo_exists():
             return
         self._hide_center_progress()
-        self.rects = detected_rects
+        if detected_rects:
+            self._push_undo()
+            merged = list(self.rects)
+            existing_set = set(merged)
+            for r in detected_rects:
+                if r not in existing_set:
+                    merged.append(r)
+                    existing_set.add(r)
+            self.rects = merged
         self._render()
 
     def _push_undo(self) -> None:
