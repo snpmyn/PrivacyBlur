@@ -1,4 +1,5 @@
 import json
+import logging
 import math
 import threading
 import tkinter as tk
@@ -21,6 +22,8 @@ FontType = Union[ImageFont.FreeTypeFont, ImageFont.ImageFont]
 RgbaColor = Tuple[int, int, int, int]
 CornerName = str  # "nw" | "ne" | "se" | "sw"
 EdgeName = str  # "n" | "s" | "w" | "e"
+
+logger = logging.getLogger(__name__)
 
 _PREFS_PATH = Path.home() / ".privacy_masker_prefs.json"
 
@@ -769,6 +772,9 @@ def _apply_shaped_masks(
     except TypeError:
         full_masked = apply_privacy_masks(image, rects, mode=mode)
 
+    if mode == "blur":
+        full_masked = full_masked.filter(ImageFilter.GaussianBlur(radius=8))
+
     if shape == "rect":
         return full_masked
 
@@ -783,9 +789,6 @@ def _apply_shaped_masks(
         elif shape == "round_rect":
             radius = max(4, min(28, min(x2 - x1, y2 - y1) // 4))
             mdraw.rounded_rectangle([x1, y1, x2, y2], radius=radius, fill=255)
-
-    if mode == "blur" and shape == "rect":
-        return full_masked.filter(ImageFilter.GaussianBlur(radius=8))
 
     return Image.composite(full_masked, image, mask)
 
@@ -871,6 +874,7 @@ class PrivacyEditorWindow:
         self.moving_arrow_idx: Optional[int] = None
         self.move_last_orig: Optional[Tuple[int, int]] = None
         self.move_pushed_undo: bool = False
+        self._geom_dirty_during_drag: bool = False
 
         # 选框角点缩放状态
         self.resizing_box_idx: Optional[int] = None
@@ -1036,7 +1040,6 @@ class PrivacyEditorWindow:
         self._toolbar_frame = toolbar
         self.toolbar_bg_canvas.create_window(12, 9, anchor=tk.NW, window=toolbar, tags="toolbar_win")
 
-        # 参考 Gmail 高辨识度多色分区（无前缀符号）
         self.mask_tool_btn = RoundedPillButton(
             toolbar,
             text="打码",
@@ -1415,6 +1418,11 @@ class PrivacyEditorWindow:
             current_color=self.mask_color_var.get(),
             current_auto_ocr=self.auto_ocr_enabled,
         )
+        if not self._is_closed and self.root.winfo_exists():
+            try:
+                self.root.focus_force()
+            except tk.TclError:
+                pass
         if not dlg.result:
             return
 
@@ -1524,9 +1532,11 @@ class PrivacyEditorWindow:
             was_pushed = self.move_pushed_undo or self.resize_pushed_undo
             self._clear_moving_state()
             self._clear_resizing_state()
+            self._geom_dirty_during_drag = False
             if was_pushed and self.undo_stack:
                 self.rects, self.boxes, self.texts, self.arrows = self.undo_stack.pop()
                 self._render(force_image=True)
+                return
         self._clear_selection()
         self._render(force_image=False)
 
@@ -1537,6 +1547,7 @@ class PrivacyEditorWindow:
             self.drag_start = None
             self._clear_moving_state()
             self._clear_resizing_state()
+            self._geom_dirty_during_drag = False
             self.pressed_close_idx = None
             self.hover_close_idx = None
             self._clear_temp_shapes()
@@ -1620,6 +1631,7 @@ class PrivacyEditorWindow:
         self.drag_start = None
         self._clear_moving_state()
         self._clear_resizing_state()
+        self._geom_dirty_during_drag = False
         self.pressed_close_idx = None
         self.hover_close_idx = None
         self._clear_temp_shapes()
@@ -1656,15 +1668,19 @@ class PrivacyEditorWindow:
 
         clamped_x = max(4, min(max(4, self.original_image.width - 20), tx))
         clamped_y = max(4, min(max(4, self.original_image.height - 20), ty))
-        base_font_size = max(16,
-                             min(48, int(round(max(self.original_image.width, self.original_image.height) * 0.022))))
+        base_font_size = max(
+            16,
+            min(48, int(round(max(self.original_image.width, self.original_image.height) * 0.022))),
+        )
         self._push_undo()
         self.texts.append(
             TextAnnotation(
                 x=clamped_x,
                 y=clamped_y,
                 text=clean,
-                color=self.mask_color_var.get() if self.mask_color_var.get() != DEFAULT_MASK_COLOR else "#EF4444",
+                color=self.mask_color_var.get()
+                if self.mask_color_var.get() != DEFAULT_MASK_COLOR
+                else "#EF4444",
                 font_size=base_font_size,
             )
         )
@@ -1681,18 +1697,24 @@ class PrivacyEditorWindow:
         self._render(force_image=False)
 
     def _detect_worker(self, seq: int, target_image: Image.Image) -> None:
-        if self._is_closed or seq != self._detect_seq:
-            return
-        detector = self.detector or PrivacyDetector()
-        if self._is_closed or seq != self._detect_seq:
-            return
-        detected: List[BoxWithLabel] = detector.detect(target_image)
-        new_rects = [(x1, y1, x2, y2) for (x1, y1, x2, y2, _) in detected]
+        new_rects: List[Rect] = []
         try:
-            if not self._is_closed and self.root.winfo_exists():
-                self.root.after(0, partial(self._apply_detected_rects, seq, new_rects))
-        except tk.TclError:
-            pass
+            if self._is_closed or seq != self._detect_seq:
+                return
+            detector = self.detector or PrivacyDetector()
+            if self._is_closed or seq != self._detect_seq:
+                return
+            detected: List[BoxWithLabel] = detector.detect(target_image)
+            new_rects = [(x1, y1, x2, y2) for (x1, y1, x2, y2, _) in detected]
+        except (OSError, RuntimeError, ValueError, TypeError) as exc:
+            logger.warning("OCR detection failed (seq=%s): %s", seq, exc)
+            new_rects = []
+        finally:
+            try:
+                if not self._is_closed and self.root.winfo_exists():
+                    self.root.after(0, partial(self._apply_detected_rects, seq, new_rects))
+            except tk.TclError:
+                pass
 
     def _apply_detected_rects(self, seq: int, detected_rects: List[Rect]) -> None:
         if seq != self._detect_seq:
@@ -1747,8 +1769,10 @@ class PrivacyEditorWindow:
         self._render(force_image=True)
 
     def _to_orig_coords(self, cx: int, cy: int) -> Tuple[int, int]:
-        ox = int(max(0, min(self.original_image.width, cx / self.scale)))
-        oy = int(max(0, min(self.original_image.height, cy / self.scale)))
+        max_x = max(0, self.original_image.width - 1)
+        max_y = max(0, self.original_image.height - 1)
+        ox = int(max(0, min(max_x, cx / self.scale)))
+        oy = int(max(0, min(max_y, cy / self.scale)))
         return ox, oy
 
     def _get_disp_rect_bounds(self, rect: Rect) -> Tuple[int, int, int, int]:
@@ -1831,7 +1855,8 @@ class PrivacyEditorWindow:
             cur = ""
             for ch in para:
                 trial = cur + ch
-                w = float(probe.textbbox((0, 0), trial, font=font)[2] - probe.textbbox((0, 0), trial, font=font)[0])
+                b = probe.textbbox((0, 0), trial, font=font)
+                w = float(b[2] - b[0])
                 if cur and w > max_inner_w:
                     lines.append(cur)
                     cur = ch
@@ -1849,10 +1874,10 @@ class PrivacyEditorWindow:
             font_size: int,
             custom_w: Optional[float] = None,
             custom_h: Optional[float] = None,
-    ) -> Tuple[float, float, float, float, float, float, List[str], float]:
+    ) -> Tuple[float, float, float, float, List[Tuple[str, float, float, float]]]:
         """
-        返回 (bx1, by1, bx2, by2, tx, ty, lines, line_step_y)，
-        保证圆角框内外边距充裕、文字水平与垂直居中。
+        返回 (bx1, by1, bx2, by2, line_items)，
+        其中 line_items 每项为 (line_text, lx, ly, line_step_y)，保证各行独立水平居中且整体垂直居中。
         """
         fsize = max(10, int(round(font_size)))
         font = _load_font_cached(fsize, bold=True)
@@ -1885,15 +1910,19 @@ class PrivacyEditorWindow:
         center_y = (by1 + by2) / 2.0
 
         first_line_top = center_y - total_text_h / 2.0
-        first_bbox = line_boxes[0]
-        actual_first_top = float(first_bbox[1])
-        ty = first_line_top - actual_first_top
-        tx = center_x - max_line_w / 2.0 - float(first_bbox[0])
         line_step_y = single_h + line_gap
-        return bx1, by1, bx2, by2, tx, ty, lines, line_step_y
+
+        line_items: List[Tuple[str, float, float, float]] = []
+        for idx_line, (ln, lbox) in enumerate(zip(lines, line_boxes)):
+            lw = float(lbox[2] - lbox[0])
+            lx = center_x - lw / 2.0 - float(lbox[0])
+            ly = first_line_top + idx_line * line_step_y - float(lbox[1])
+            line_items.append((ln, lx, ly, line_step_y))
+
+        return bx1, by1, bx2, by2, line_items
 
     def _get_text_bounds_orig(self, item: TextAnnotation) -> Tuple[int, int, int, int]:
-        bx1, by1, bx2, by2, _, _, _, _ = self._compute_text_box_and_pos(
+        bx1, by1, bx2, by2, _ = self._compute_text_box_and_pos(
             item.x,
             item.y,
             item.text,
@@ -2048,7 +2077,9 @@ class PrivacyEditorWindow:
         if self.selected_text_idx is not None and 0 <= self.selected_text_idx < len(self.texts):
             item = self.texts[self.selected_text_idx]
             dx1, dy1, dx2, dy2 = self._get_text_disp_bounds(item)
-            corner = _find_corner_at_disp(event.x, event.y, self._rect_corners(dx1 - 3, dy1 - 3, dx2 + 3, dy2 + 3))
+            corner = _find_corner_at_disp(
+                event.x, event.y, self._rect_corners(dx1 - 3, dy1 - 3, dx2 + 3, dy2 + 3)
+            )
             if corner is not None:
                 self.canvas.configure(cursor=self._corner_cursor(corner))
                 return
@@ -2103,13 +2134,16 @@ class PrivacyEditorWindow:
                 self.resizing_box_corner = corner
                 self.resizing_box_anchor_orig = anchor_map[corner]
                 self.resize_pushed_undo = False
+                self._geom_dirty_during_drag = False
                 return
 
-        # 优先检测已选中文本的四角手柄与四条边（对齐选框拖动手感）
+        # 优先检测已选中文本的四角手柄与四条边
         if self.selected_text_idx is not None and 0 <= self.selected_text_idx < len(self.texts):
             item = self.texts[self.selected_text_idx]
             dx1, dy1, dx2, dy2 = self._get_text_disp_bounds(item)
-            corner = _find_corner_at_disp(event.x, event.y, self._rect_corners(dx1 - 3, dy1 - 3, dx2 + 3, dy2 + 3))
+            corner = _find_corner_at_disp(
+                event.x, event.y, self._rect_corners(dx1 - 3, dy1 - 3, dx2 + 3, dy2 + 3)
+            )
             if corner is not None:
                 bx1, by1, bx2, by2 = self._get_text_bounds_orig(item)
                 anchor_map = {
@@ -2125,6 +2159,7 @@ class PrivacyEditorWindow:
                 self.resizing_text_corner = corner
                 self.resizing_text_anchor_orig = anchor_map[corner]
                 self.resize_pushed_undo = False
+                self._geom_dirty_during_drag = False
                 return
 
             edge = self._find_edge_at_disp(event.x, event.y, dx1, dy1, dx2, dy2)
@@ -2136,6 +2171,7 @@ class PrivacyEditorWindow:
                 self.resizing_text_edge = edge
                 self.resizing_text_edge_init_bounds_orig = self._get_text_bounds_orig(item)
                 self.resize_pushed_undo = False
+                self._geom_dirty_during_drag = False
                 return
 
         ox, oy = self._to_orig_coords(event.x, event.y)
@@ -2149,6 +2185,7 @@ class PrivacyEditorWindow:
             self.moving_text_idx = text_idx
             self.move_last_orig = (ox, oy)
             self.drag_start = None
+            self._geom_dirty_during_drag = False
             self._redraw_overlays_only()
             return
 
@@ -2161,6 +2198,7 @@ class PrivacyEditorWindow:
             self.moving_arrow_idx = arrow_idx
             self.move_last_orig = (ox, oy)
             self.drag_start = None
+            self._geom_dirty_during_drag = False
             self._redraw_overlays_only()
             return
 
@@ -2173,6 +2211,7 @@ class PrivacyEditorWindow:
             self.moving_box_idx = box_idx
             self.move_last_orig = (ox, oy)
             self.drag_start = None
+            self._geom_dirty_during_drag = False
             self._redraw_overlays_only()
             return
 
@@ -2185,12 +2224,14 @@ class PrivacyEditorWindow:
             self.moving_rect_idx = hit_idx
             self.move_last_orig = (ox, oy)
             self.drag_start = None
+            self._geom_dirty_during_drag = False
             self._redraw_overlays_only()
             return
 
         self._clear_selection()
         self._clear_moving_state()
         self._clear_resizing_state()
+        self._geom_dirty_during_drag = False
 
         if self.active_tool == "text":
             self.drag_start = None
@@ -2204,7 +2245,7 @@ class PrivacyEditorWindow:
         if self._ocr_running or self.pressed_close_idx is not None or event is None:
             return
 
-        # 缩放选框
+        # 缩放选框（所见即所得）
         if (
                 self.resizing_box_idx is not None
                 and self.resizing_box_corner is not None
@@ -2234,8 +2275,10 @@ class PrivacyEditorWindow:
                     nx2 = ax
                     ny2 = max(cy_orig, ay + MIN_BOX_SIZE_ORIG)
 
-                nx1 = max(0, min(self.original_image.width - MIN_BOX_SIZE_ORIG, int(nx1)))
-                ny1 = max(0, min(self.original_image.height - MIN_BOX_SIZE_ORIG, int(ny1)))
+                max_x1 = max(0, self.original_image.width - MIN_BOX_SIZE_ORIG)
+                max_y1 = max(0, self.original_image.height - MIN_BOX_SIZE_ORIG)
+                nx1 = max(0, min(max_x1, int(nx1)))
+                ny1 = max(0, min(max_y1, int(ny1)))
                 nx2 = max(nx1 + MIN_BOX_SIZE_ORIG, min(self.original_image.width, int(nx2)))
                 ny2 = max(ny1 + MIN_BOX_SIZE_ORIG, min(self.original_image.height, int(ny2)))
 
@@ -2245,10 +2288,11 @@ class PrivacyEditorWindow:
                         self._push_undo()
                         self.resize_pushed_undo = True
                     b.x1, b.y1, b.x2, b.y2 = nx1, ny1, nx2, ny2
+                    self._geom_dirty_during_drag = True
                     self._render(force_image=True)
             return
 
-        # 拖动文本四角调宽高（参考选框拖动角点：高低长短随鼠标放大缩小）
+        # 拖动文本四角调宽高（所见即所得）
         if (
                 self.resizing_text_idx is not None
                 and self.resizing_text_corner is not None
@@ -2278,8 +2322,10 @@ class PrivacyEditorWindow:
                     nx2 = ax
                     ny2 = max(cy_orig, ay + MIN_TEXT_BOX_H)
 
-                nx1 = max(0, min(self.original_image.width - MIN_TEXT_BOX_W, int(nx1)))
-                ny1 = max(0, min(self.original_image.height - MIN_TEXT_BOX_H, int(ny1)))
+                max_x1 = max(0, self.original_image.width - MIN_TEXT_BOX_W)
+                max_y1 = max(0, self.original_image.height - MIN_TEXT_BOX_H)
+                nx1 = max(0, min(max_x1, int(nx1)))
+                ny1 = max(0, min(max_y1, int(ny1)))
                 nx2 = max(nx1 + MIN_TEXT_BOX_W, min(self.original_image.width, int(nx2)))
                 ny2 = max(ny1 + MIN_TEXT_BOX_H, min(self.original_image.height, int(ny2)))
 
@@ -2294,10 +2340,11 @@ class PrivacyEditorWindow:
                     item.y = ny1
                     item.custom_w = new_w
                     item.custom_h = new_h
+                    self._geom_dirty_during_drag = True
                     self._render(force_image=True)
             return
 
-        # 拖动文本四条边调节宽高
+        # 拖动文本四条边调节宽高（所见即所得）
         if (
                 self.resizing_text_edge_idx is not None
                 and self.resizing_text_edge is not None
@@ -2318,8 +2365,10 @@ class PrivacyEditorWindow:
                 else:  # "n"
                     nx1, ny1, nx2, ny2 = bx1, min(by2 - MIN_TEXT_BOX_H, cy_orig), bx2, by2
 
-                nx1 = max(0, min(self.original_image.width - MIN_TEXT_BOX_W, int(nx1)))
-                ny1 = max(0, min(self.original_image.height - MIN_TEXT_BOX_H, int(ny1)))
+                max_x1 = max(0, self.original_image.width - MIN_TEXT_BOX_W)
+                max_y1 = max(0, self.original_image.height - MIN_TEXT_BOX_H)
+                nx1 = max(0, min(max_x1, int(nx1)))
+                ny1 = max(0, min(max_y1, int(ny1)))
                 nx2 = max(nx1 + MIN_TEXT_BOX_W, min(self.original_image.width, int(nx2)))
                 ny2 = max(ny1 + MIN_TEXT_BOX_H, min(self.original_image.height, int(ny2)))
 
@@ -2334,9 +2383,11 @@ class PrivacyEditorWindow:
                     item.y = ny1
                     item.custom_w = new_w
                     item.custom_h = new_h
+                    self._geom_dirty_during_drag = True
                     self._render(force_image=True)
             return
 
+        # 移动选框（所见即所得）
         if self.moving_box_idx is not None and self.move_last_orig is not None:
             idx = self.moving_box_idx
             if 0 <= idx < len(self.boxes):
@@ -2354,10 +2405,13 @@ class PrivacyEditorWindow:
                     max_y = max(b.y1, b.y2)
                     w = max_x - min_x
                     h = max_y - min_y
-                    nx1 = max(0, min(self.original_image.width - w, min_x + dx))
-                    ny1 = max(0, min(self.original_image.height - h, min_y + dy))
+                    max_nx = max(0, self.original_image.width - w)
+                    max_ny = max(0, self.original_image.height - h)
+                    nx1 = max(0, min(max_nx, min_x + dx))
+                    ny1 = max(0, min(max_ny, min_y + dy))
                     b.x1, b.y1, b.x2, b.y2 = nx1, ny1, nx1 + w, ny1 + h
                     self.move_last_orig = (ox, oy)
+                    self._geom_dirty_during_drag = True
                     self._render(force_image=True)
             return
 
@@ -2377,9 +2431,11 @@ class PrivacyEditorWindow:
                     arr.x2 = max(0, min(self.original_image.width, arr.x2 + dx))
                     arr.y2 = max(0, min(self.original_image.height, arr.y2 + dy))
                     self.move_last_orig = (ox, oy)
-                    self._render(force_image=True)
+                    self._geom_dirty_during_drag = True
+                    self._redraw_overlays_only()
             return
 
+        # 移动文本区域（所见即所得）
         if self.moving_text_idx is not None and self.move_last_orig is not None:
             idx = self.moving_text_idx
             if 0 <= idx < len(self.texts):
@@ -2399,6 +2455,7 @@ class PrivacyEditorWindow:
                     item.x = max(0, min(max_x, item.x + dx))
                     item.y = max(0, min(max_y, item.y + dy))
                     self.move_last_orig = (ox, oy)
+                    self._geom_dirty_during_drag = True
                     self._render(force_image=True)
             return
 
@@ -2415,11 +2472,14 @@ class PrivacyEditorWindow:
                     x1, y1, x2, y2 = self.rects[idx]
                     w = x2 - x1
                     h = y2 - y1
-                    nx1 = max(0, min(self.original_image.width - w, x1 + dx))
-                    ny1 = max(0, min(self.original_image.height - h, y1 + dy))
+                    max_nx = max(0, self.original_image.width - w)
+                    max_ny = max(0, self.original_image.height - h)
+                    nx1 = max(0, min(max_nx, x1 + dx))
+                    ny1 = max(0, min(max_ny, y1 + dy))
                     self.rects[idx] = (nx1, ny1, nx1 + w, ny1 + h)
                     self.move_last_orig = (ox, oy)
-                    self._render(force_image=True)
+                    self._geom_dirty_during_drag = True
+                    self._redraw_overlays_only()
             return
 
         if not self.drag_start:
@@ -2429,7 +2489,12 @@ class PrivacyEditorWindow:
         y1 = max(0, min(self.disp_h, event.y))
 
         if self.active_tool == "box":
-            bx1, by1, bx2, by2 = sorted((x0, x1))[0], sorted((y0, y1))[0], sorted((x0, x1))[1], sorted((y0, y1))[1]
+            bx1, by1, bx2, by2 = (
+                sorted((x0, x1))[0],
+                sorted((y0, y1))[0],
+                sorted((x0, x1))[1],
+                sorted((y0, y1))[1],
+            )
             if self.temp_box_id:
                 self.canvas.coords(self.temp_box_id, bx1, by1, bx2, by2)
             else:
@@ -2484,7 +2549,11 @@ class PrivacyEditorWindow:
                 or self.resizing_text_idx is not None
                 or self.resizing_text_edge_idx is not None
         ):
+            dirty = self._geom_dirty_during_drag
             self._clear_resizing_state()
+            self._geom_dirty_during_drag = False
+            if dirty:
+                self._render(force_image=True)
             return
 
         if (
@@ -2493,7 +2562,11 @@ class PrivacyEditorWindow:
                 or self.moving_text_idx is not None
                 or self.moving_rect_idx is not None
         ):
+            dirty = self._geom_dirty_during_drag
             self._clear_moving_state()
+            self._geom_dirty_during_drag = False
+            if dirty:
+                self._render(force_image=True)
             return
 
         if not self.drag_start or event is None:
@@ -2511,8 +2584,15 @@ class PrivacyEditorWindow:
             left, right = sorted((ox1, ox2))
             top, bottom = sorted((oy1, oy2))
             if right - left >= 5 and bottom - top >= 5:
-                box_color = self.mask_color_var.get() if self.mask_color_var.get() != DEFAULT_MASK_COLOR else "#EF4444"
-                base_w = max(2, min(8, int(round(max(self.original_image.width, self.original_image.height) * 0.003))))
+                box_color = (
+                    self.mask_color_var.get()
+                    if self.mask_color_var.get() != DEFAULT_MASK_COLOR
+                    else "#EF4444"
+                )
+                base_w = max(
+                    2,
+                    min(8, int(round(max(self.original_image.width, self.original_image.height) * 0.003))),
+                )
                 self._push_undo()
                 self.boxes.append(
                     BoxAnnotation(
@@ -2531,8 +2611,15 @@ class PrivacyEditorWindow:
 
         if self.active_tool == "arrow":
             if math.hypot(ox2 - ox1, oy2 - oy1) >= 8:
-                arrow_color = self.mask_color_var.get() if self.mask_color_var.get() != DEFAULT_MASK_COLOR else "#EF4444"
-                base_w = max(3, min(10, int(round(max(self.original_image.width, self.original_image.height) * 0.004))))
+                arrow_color = (
+                    self.mask_color_var.get()
+                    if self.mask_color_var.get() != DEFAULT_MASK_COLOR
+                    else "#EF4444"
+                )
+                base_w = max(
+                    3,
+                    min(10, int(round(max(self.original_image.width, self.original_image.height) * 0.004))),
+                )
                 self._push_undo()
                 self.arrows.append(
                     ArrowAnnotation(
@@ -2572,7 +2659,7 @@ class PrivacyEditorWindow:
             font = _load_font_cached(fsize, bold=True)
             cw = item.custom_w * coord_scale if item.custom_w is not None else None
             ch = item.custom_h * coord_scale if item.custom_h is not None else None
-            bx1, by1, bx2, by2, tx, ty, lines, step_y = self._compute_text_box_and_pos(
+            bx1, by1, bx2, by2, line_items = self._compute_text_box_and_pos(
                 item.x * coord_scale,
                 item.y * coord_scale,
                 item.text,
@@ -2588,9 +2675,9 @@ class PrivacyEditorWindow:
                 outline=item.color,
                 width=max(1, int(round(1.5 * coord_scale)) if coord_scale else 1),
             )
-            for idx_line, ln in enumerate(lines):
+            for ln, lx, ly, _ in line_items:
                 if ln:
-                    draw.text((tx, ty + idx_line * step_y), ln, fill=item.color, font=font)
+                    draw.text((lx, ly), ln, fill=item.color, font=font)
         return out
 
     def _get_processed_original(self) -> Image.Image:
@@ -2626,9 +2713,7 @@ class PrivacyEditorWindow:
         if not self.rects:
             masked = self._base_disp_image
         else:
-            disp_rects: List[Rect] = [
-                self._get_disp_rect_bounds(rect) for rect in self.rects
-            ]
+            disp_rects: List[Rect] = [self._get_disp_rect_bounds(rect) for rect in self.rects]
             masked = _apply_shaped_masks(
                 self._base_disp_image,
                 disp_rects,
@@ -2664,7 +2749,9 @@ class PrivacyEditorWindow:
                 x1, y1 + r,
                 x1, y1,
             ]
-            self.canvas.create_polygon(pts, smooth=True, outline=color, fill="", width=width, tags="mask_overlay")
+            self.canvas.create_polygon(
+                pts, smooth=True, outline=color, fill="", width=width, tags="mask_overlay"
+            )
         else:
             self.canvas.create_rectangle(x1, y1, x2, y2, outline=color, width=width, tags="mask_overlay")
 
