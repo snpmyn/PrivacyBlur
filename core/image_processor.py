@@ -1,16 +1,35 @@
-from typing import List, Tuple
+from typing import Optional, Sequence, Tuple, Union
 
 from PIL import Image, ImageDraw, ImageFilter
 
 Rect = Tuple[int, int, int, int]
+RgbColor = Tuple[int, int, int]
+ColorInput = Union[str, RgbColor, Sequence[int]]
+
+
+def _parse_rgb_color(color: Optional[ColorInput], fallback: RgbColor) -> RgbColor:
+    if color is None:
+        return fallback
+    if isinstance(color, str):
+        s = color.strip().lstrip("#")
+        if len(s) == 6 and all(ch in "0123456789abcdefABCDEF" for ch in s):
+            return int(s[:2], 16), int(s[2:4], 16), int(s[4:6], 16)
+        return fallback
+    if len(color) >= 3:
+        r = max(0, min(255, int(color[0])))
+        g = max(0, min(255, int(color[1])))
+        b = max(0, min(255, int(color[2])))
+        return r, g, b
+    return fallback
 
 
 def apply_privacy_masks(
         image: Image.Image,
-        rects: List[Rect],
+        rects: Sequence[Rect],
         mode: str = "mosaic",
         mosaic_size: int = 12,
-        block_color: Tuple[int, int, int] = (30, 30, 30),
+        block_color: RgbColor = (30, 30, 30),
+        color: Optional[ColorInput] = None,
 ) -> Image.Image:
     """
     对指定矩形区域列表进行局部打码
@@ -22,6 +41,7 @@ def apply_privacy_masks(
 
     draw = ImageDraw.Draw(result)
     safe_mosaic = max(4, mosaic_size)
+    fill_rgb = _parse_rgb_color(color, block_color)
     img_w, img_h = result.size
 
     for x1, y1, x2, y2 in rects:
@@ -32,7 +52,7 @@ def apply_privacy_masks(
             continue
 
         if mode == "solid":
-            draw.rectangle([left, top, right, bottom], fill=block_color)
+            draw.rectangle([left, top, right, bottom], fill=fill_rgb)
         elif mode == "blur":
             region = result.crop((left, top, right, bottom))
             blurred = region.filter(ImageFilter.GaussianBlur(radius=12))

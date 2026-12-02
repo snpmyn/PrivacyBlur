@@ -409,7 +409,7 @@ class _SettingsDialog(tk.Toplevel):
 
     def __init__(
             self,
-            parent: tk.Misc,
+            parent: Optional[tk.Misc],
             current_shape: str,
             current_mode: str,
             current_color: str,
@@ -419,7 +419,8 @@ class _SettingsDialog(tk.Toplevel):
         self.title("打码设置")
         self.configure(bg="#F8FAFC")
         self.resizable(False, False)
-        self.transient(parent)
+        if isinstance(parent, tk.Wm):
+            self.transient(parent)
         self.grab_set()
 
         self.result: Optional[Dict[str, Any]] = None
@@ -570,8 +571,12 @@ class _SettingsDialog(tk.Toplevel):
         self._sync_color_section_visibility()
         self.bind("<Escape>", lambda _e: self.destroy())
         self.update_idletasks()
-        px = parent.winfo_rootx() + max(0, (parent.winfo_width() - self.winfo_width()) // 2)
-        py = parent.winfo_rooty() + max(0, (parent.winfo_height() - self.winfo_height()) // 2)
+        ref_w = parent.winfo_width() if parent is not None else 0
+        ref_h = parent.winfo_height() if parent is not None else 0
+        ref_x = parent.winfo_rootx() if parent is not None else 0
+        ref_y = parent.winfo_rooty() if parent is not None else 0
+        px = ref_x + max(0, (ref_w - self.winfo_width()) // 2)
+        py = ref_y + max(0, (ref_h - self.winfo_height()) // 2)
         self.geometry(f"+{px}+{py}")
         self.wait_window()
 
@@ -723,7 +728,7 @@ def _apply_shaped_masks(
         return out
 
     try:
-        full_masked = apply_privacy_masks(image, rects, mode=mode, color=color_hex)
+        full_masked = apply_privacy_masks(image, rects, mode=mode, color=color_hex)  # type: ignore[call-arg]
     except TypeError:
         full_masked = apply_privacy_masks(image, rects, mode=mode)
 
