@@ -8,27 +8,37 @@ from typing import Optional, Tuple
 from PIL import Image
 
 from core.clipboard_win import get_image_from_clipboard
+from core.ocr_detector import PrivacyDetector
 from core.screen_capture import capture_screen_region
 from ui.editor_window import PrivacyEditorWindow
 
 SPI_GETWORKAREA = 0x0030
+# DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = ctypes.c_void_p(-4)
 
 
 def _enable_windows_dpi_awareness() -> None:
-    """开启 Windows DPI 感知，避免高分屏下界面与圆角控件发虚"""
+    """启用 Windows Per-Monitor v2 DPI 感知，回退到传统 DPI 感知"""
     windll = getattr(ctypes, "windll", None)
     if windll is None:
         return
 
+    user32 = getattr(windll, "user32", None)
+    if user32 is not None and hasattr(user32, "SetProcessDpiAwarenessContext"):
+        try:
+            if user32.SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2):
+                return
+        except (OSError, ValueError):
+            pass
+
     shcore = getattr(windll, "shcore", None)
     if shcore is not None and hasattr(shcore, "SetProcessDpiAwareness"):
         try:
-            shcore.SetProcessDpiAwareness(1)
+            shcore.SetProcessDpiAwareness(2)
             return
         except OSError:
             pass
 
-    user32 = getattr(windll, "user32", None)
     if user32 is not None and hasattr(user32, "SetProcessDPIAware"):
         try:
             user32.SetProcessDPIAware()
@@ -110,7 +120,6 @@ def _center_window_with_fixed_width(root: tk.Tk) -> None:
     work_left, work_top, work_w, work_h = _get_work_area(root)
 
     win_w = min(work_w, max(640, int(work_w * 2 / 3)))
-    # 固定宽度后先刷新一次，获取工具栏、画布与提示栏的自然高度
     root.geometry(f"{win_w}x1")
     root.update_idletasks()
     win_h = min(work_h, max(360, root.winfo_reqheight()))
@@ -133,10 +142,9 @@ def main() -> None:
         root.destroy()
         return
 
-    # 延后 OCR 模型初始化到后台线程，先完成窗口居中与首帧显示
-    PrivacyEditorWindow(root, source_image, detector=None)
+    detector = PrivacyDetector()
+    PrivacyEditorWindow(root, source_image, detector=detector)
 
-    # 先完成控件布局、居中计算与首帧渲染，再显示完整窗口
     _center_window_with_fixed_width(root)
     root.deiconify()
     root.mainloop()

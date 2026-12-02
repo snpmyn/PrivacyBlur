@@ -68,7 +68,7 @@ def _render_pill_rgba_cached(
         border_color: Optional[RgbaColor],
         scale: int = 2,
 ) -> Image.Image:
-    """超采样绘制抗锯齿圆角胶囊底图（缓存 RGBA 图，避免重复绘字与读字体）"""
+    """超采样绘制抗锯齿圆角胶囊底图（缓存 RGBA 图）"""
     w_hi, h_hi, r_hi = width * scale, height * scale, radius * scale
     img = Image.new("RGBA", (w_hi, h_hi), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
@@ -295,28 +295,25 @@ class PrivacyEditorWindow:
         self.original_image = source_image.convert("RGB")
         self.detector = detector
 
-        max_w, max_h = 1120, 700
-        scale_w = max_w / max(1, self.original_image.width)
-        scale_h = max_h / max(1, self.original_image.height)
-        self.scale = min(1.0, scale_w, scale_h)
-
-        self.disp_w = max(1, int(self.original_image.width * self.scale))
-        self.disp_h = max(1, int(self.original_image.height * self.scale))
-
-        self._base_disp_image = self.original_image.resize(
-            (self.disp_w, self.disp_h), Image.Resampling.BILINEAR
-        )
+        self.scale: float = 1.0
+        self.disp_w: int = 1
+        self.disp_h: int = 1
+        self._base_disp_image: Image.Image = self.original_image
         self._rendered_img_cache_key: Optional[Tuple[str, Tuple[Rect, ...], int, int]] = None
         self._cached_display_pil: Optional[Image.Image] = None
 
         self.rects: List[Rect] = []
         self.undo_stack: List[List[Rect]] = []
+        self.selected_idx: Optional[int] = None
 
         self.mode_var = tk.StringVar(value="solid")
         self.show_boxes_var = tk.BooleanVar(value=True)
         self.auto_ocr_enabled = _load_auto_ocr_pref(default=False)
 
         self.drag_start: Optional[Tuple[int, int]] = None
+        self.moving_rect_idx: Optional[int] = None
+        self.move_last_orig: Optional[Tuple[int, int]] = None
+        self.move_pushed_undo: bool = False
         self.pressed_close_idx: Optional[int] = None
         self.hover_close_idx: Optional[int] = None
         self.temp_rect_id: Optional[int] = None
@@ -329,14 +326,17 @@ class PrivacyEditorWindow:
         self._detect_seq: int = 0
         self._ocr_anim_after_id: Optional[str] = None
         self._ocr_anim_idx: int = 0
+        self._resize_after_id: Optional[str] = None
         self._is_closed: bool = False
 
         self.root.bind("<Destroy>", self._on_root_destroy, add="+")
+        self.root.bind("<Configure>", self._on_root_configure, add="+")
 
         self._build_ui()
         self._bind_shortcuts()
         self._sync_mode_buttons()
         self._sync_auto_ocr_button()
+        self._recompute_display_geometry(avail_w=1120, avail_h=700)
         self._render(force_image=True)
 
         if self.auto_ocr_enabled:
@@ -347,6 +347,55 @@ class PrivacyEditorWindow:
             return
         self._is_closed = True
         self._stop_ocr_button_animation()
+        if self._resize_after_id is not None:
+            try:
+                self.root.after_cancel(self._resize_after_id)
+            except tk.TclError:
+                pass
+            self._resize_after_id = None
+
+    def _on_root_configure(self, event: Any = None) -> None:
+        if self._is_closed or event is None or event.widget is not self.root:
+            return
+        if self._resize_after_id is not None:
+            try:
+                self.root.after_cancel(self._resize_after_id)
+            except tk.TclError:
+                pass
+        try:
+            self._resize_after_id = self.root.after(80, self._apply_window_resize)
+        except tk.TclError:
+            self._resize_after_id = None
+
+    def _apply_window_resize(self) -> None:
+        self._resize_after_id = None
+        if self._is_closed or not self.canvas_wrap.winfo_exists():
+            return
+        avail_w = max(200, self.canvas_wrap.winfo_width() - 8)
+        avail_h = max(160, self.canvas_wrap.winfo_height() - 8)
+        old_w, old_h = self.disp_w, self.disp_h
+        self._recompute_display_geometry(avail_w=avail_w, avail_h=avail_h)
+        if (self.disp_w, self.disp_h) != (old_w, old_h):
+            self._render(force_image=True)
+
+    def _recompute_display_geometry(self, avail_w: int, avail_h: int) -> None:
+        img_w = max(1, self.original_image.width)
+        img_h = max(1, self.original_image.height)
+        scale_w = avail_w / img_w
+        scale_h = avail_h / img_h
+        # 小图适度放大（最高 1.5 倍）避免过小，大图不超过 1.0 倍避免过度放大失真
+        self.scale = max(0.05, min(1.5 if img_w < 480 and img_h < 320 else 1.0, scale_w, scale_h))
+
+        self.disp_w = max(1, int(round(img_w * self.scale)))
+        self.disp_h = max(1, int(round(img_h * self.scale)))
+
+        resample = Image.Resampling.BICUBIC if self.scale > 1.0 else Image.Resampling.BILINEAR
+        self._base_disp_image = self.original_image.resize((self.disp_w, self.disp_h), resample)
+        self._rendered_img_cache_key = None
+        self._cached_display_pil = None
+
+        self.canvas.configure(width=self.disp_w, height=self.disp_h)
+        self.canvas.place(relx=0.5, rely=0.5, anchor=tk.CENTER, width=self.disp_w, height=self.disp_h)
 
     def _build_ui(self) -> None:
         toolbar_wrap = tk.Frame(self.root, bg=self.BG_APP, padx=16, pady=12)
@@ -547,18 +596,18 @@ class PrivacyEditorWindow:
 
         tk.Label(
             self.root,
-            text="拖动鼠标添加新打码框  ·  点击“一键 OCR 打码”自动识别  ·  点击框右侧 × 删除该框  ·  Ctrl+Z 撤销",
+            text="拖动新建框  ·  拖动框内移动位置  ·  点 × 或 Delete 删除框  ·  Ctrl+Z 撤销  ·  Enter 复制完成",
             bg=self.BG_APP,
             fg=self.TEXT_MUTED,
             font=("Microsoft YaHei", 9),
             pady=8,
         ).pack(side=tk.BOTTOM, fill=tk.X)
 
-        canvas_wrap = tk.Frame(self.root, bg=self.BG_APP, padx=16)
-        canvas_wrap.pack(fill=tk.BOTH, expand=True)
+        self.canvas_wrap = tk.Frame(self.root, bg=self.BG_APP, padx=16)
+        self.canvas_wrap.pack(fill=tk.BOTH, expand=True)
 
         self.canvas = tk.Canvas(
-            canvas_wrap,
+            self.canvas_wrap,
             width=self.disp_w,
             height=self.disp_h,
             bg="#0F172A",
@@ -575,18 +624,55 @@ class PrivacyEditorWindow:
     def _bind_shortcuts(self) -> None:
         self.root.bind("<Control-z>", self._on_undo_shortcut)
         self.root.bind("<Control-Z>", self._on_undo_shortcut)
+        self.root.bind("<Delete>", self._on_delete_shortcut)
+        self.root.bind("<BackSpace>", self._on_delete_shortcut)
+        self.root.bind("<Return>", self._on_enter_shortcut)
+        self.root.bind("<Escape>", self._on_escape_shortcut)
 
     def _on_undo_shortcut(self, _event: Any = None) -> None:
         if self._ocr_running:
             return
         self._undo()
 
+    def _on_delete_shortcut(self, _event: Any = None) -> None:
+        if self._ocr_running or not self.rects:
+            return
+        idx = self.selected_idx if self.selected_idx is not None and 0 <= self.selected_idx < len(self.rects) else len(
+            self.rects) - 1
+        self._push_undo()
+        self.rects.pop(idx)
+        self.selected_idx = None
+        self._render(force_image=True)
+
+    def _on_enter_shortcut(self, _event: Any = None) -> None:
+        if self._ocr_running:
+            return
+        self._copy_and_close()
+
+    def _on_escape_shortcut(self, _event: Any = None) -> None:
+        if self.drag_start is not None:
+            self.drag_start = None
+            if self.temp_rect_id is not None:
+                self.canvas.delete(self.temp_rect_id)
+                self.temp_rect_id = None
+        if self.moving_rect_idx is not None:
+            self.moving_rect_idx = None
+            self.move_last_orig = None
+            if self.move_pushed_undo and self.undo_stack:
+                self.rects = self.undo_stack.pop()
+                self.move_pushed_undo = False
+                self._render(force_image=True)
+        self.selected_idx = None
+        self._render(force_image=False)
+
     def _set_ocr_lock_state(self, locked: bool) -> None:
-        """OCR 识别期间锁定其他按钮与画布操作"""
         for btn in self._locked_buttons:
             btn.set_disabled(locked)
         if locked:
             self.drag_start = None
+            self.moving_rect_idx = None
+            self.move_last_orig = None
+            self.move_pushed_undo = False
             self.pressed_close_idx = None
             self.hover_close_idx = None
             if self.temp_rect_id:
@@ -690,29 +776,20 @@ class PrivacyEditorWindow:
         self._set_ocr_lock_state(False)
 
         self.original_image = captured.convert("RGB")
-        max_w, max_h = 1120, 700
-        scale_w = max_w / max(1, self.original_image.width)
-        scale_h = max_h / max(1, self.original_image.height)
-        self.scale = min(1.0, scale_w, scale_h)
-
-        self.disp_w = max(1, int(self.original_image.width * self.scale))
-        self.disp_h = max(1, int(self.original_image.height * self.scale))
-
-        self._base_disp_image = self.original_image.resize(
-            (self.disp_w, self.disp_h), Image.Resampling.BILINEAR
-        )
-        self._rendered_img_cache_key = None
-        self._cached_display_pil = None
-        self.canvas.configure(width=self.disp_w, height=self.disp_h)
-        self.canvas.place(relx=0.5, rely=0.5, anchor=tk.CENTER, width=self.disp_w, height=self.disp_h)
-
         self.rects = []
         self.undo_stack = []
+        self.selected_idx = None
         self.drag_start = None
+        self.moving_rect_idx = None
+        self.move_last_orig = None
+        self.move_pushed_undo = False
         self.pressed_close_idx = None
         self.hover_close_idx = None
         self.temp_rect_id = None
 
+        avail_w = max(200, self.canvas_wrap.winfo_width() - 8) if self.canvas_wrap.winfo_width() > 1 else 1120
+        avail_h = max(160, self.canvas_wrap.winfo_height() - 8) if self.canvas_wrap.winfo_height() > 1 else 700
+        self._recompute_display_geometry(avail_w=avail_w, avail_h=avail_h)
         self._render(force_image=True)
 
         if self.auto_ocr_enabled:
@@ -769,6 +846,7 @@ class PrivacyEditorWindow:
                     merged.append(r)
                     existing_set.add(r)
             self.rects = merged
+            self.selected_idx = len(self.rects) - 1
         self._render(force_image=True)
 
     def _push_undo(self) -> None:
@@ -778,6 +856,7 @@ class PrivacyEditorWindow:
         if self._ocr_running or not self.undo_stack:
             return
         self.rects = self.undo_stack.pop()
+        self.selected_idx = None
         self._render(force_image=True)
 
     def _clear_all(self) -> None:
@@ -785,6 +864,7 @@ class PrivacyEditorWindow:
             return
         self._push_undo()
         self.rects = []
+        self.selected_idx = None
         self._render(force_image=True)
 
     def _to_orig_coords(self, cx: int, cy: int) -> Tuple[int, int]:
@@ -803,7 +883,6 @@ class PrivacyEditorWindow:
     def _get_close_button_bounds(
             self, dx1: int, dy1: int, dx2: int, dy2: int
     ) -> Optional[Tuple[int, int, int, int]]:
-        """叉号位于框内右侧（距右边框 CLOSE_RIGHT_PAD）且垂直居中（上下各留 CLOSE_V_PAD）"""
         box_w = dx2 - dx1
         box_h = dy2 - dy1
         avail_h = box_h - self.CLOSE_V_PAD * 2
@@ -845,20 +924,20 @@ class PrivacyEditorWindow:
         return -1
 
     def _on_mouse_move(self, event: Any = None) -> None:
-        if self._ocr_running or self.drag_start or event is None:
+        if self._ocr_running or self.drag_start is not None or self.moving_rect_idx is not None or event is None:
             return
         close_idx = self._find_clicked_close_button_index(event.x, event.y)
         new_hover = close_idx if close_idx != -1 else None
         if new_hover != self.hover_close_idx:
             self.hover_close_idx = new_hover
             if self.show_boxes_var.get():
-                self._render(force_image=False)
+                self._redraw_overlays_only()
         if close_idx != -1:
             self.canvas.configure(cursor="hand2")
             return
         ox, oy = self._to_orig_coords(event.x, event.y)
         hit = self._find_clicked_rect_index(ox, oy)
-        self.canvas.configure(cursor="hand2" if hit != -1 else "crosshair")
+        self.canvas.configure(cursor="fleur" if hit != -1 else "crosshair")
 
     def _on_mouse_down(self, event: Any = None) -> None:
         if self._ocr_running or event is None:
@@ -867,17 +946,55 @@ class PrivacyEditorWindow:
         if close_idx != -1:
             self.pressed_close_idx = close_idx
             self.drag_start = None
+            self.moving_rect_idx = None
             return
+
         self.pressed_close_idx = None
+        ox, oy = self._to_orig_coords(event.x, event.y)
+        hit_idx = self._find_clicked_rect_index(ox, oy)
+        if hit_idx != -1:
+            self.selected_idx = hit_idx
+            self.moving_rect_idx = hit_idx
+            self.move_last_orig = (ox, oy)
+            self.move_pushed_undo = False
+            self.drag_start = None
+            self._redraw_overlays_only()
+            return
+
+        self.selected_idx = None
+        self.moving_rect_idx = None
+        self.move_last_orig = None
+        self.move_pushed_undo = False
         self.drag_start = (event.x, event.y)
         if self.temp_rect_id:
             self.canvas.delete(self.temp_rect_id)
             self.temp_rect_id = None
 
     def _on_mouse_drag(self, event: Any = None) -> None:
-        if self._ocr_running or self.pressed_close_idx is not None:
+        if self._ocr_running or self.pressed_close_idx is not None or event is None:
             return
-        if not self.drag_start or event is None:
+
+        if self.moving_rect_idx is not None and self.move_last_orig is not None:
+            idx = self.moving_rect_idx
+            if 0 <= idx < len(self.rects):
+                ox, oy = self._to_orig_coords(event.x, event.y)
+                dx = ox - self.move_last_orig[0]
+                dy = oy - self.move_last_orig[1]
+                if dx != 0 or dy != 0:
+                    if not self.move_pushed_undo:
+                        self._push_undo()
+                        self.move_pushed_undo = True
+                    x1, y1, x2, y2 = self.rects[idx]
+                    w = x2 - x1
+                    h = y2 - y1
+                    nx1 = max(0, min(self.original_image.width - w, x1 + dx))
+                    ny1 = max(0, min(self.original_image.height - h, y1 + dy))
+                    self.rects[idx] = (nx1, ny1, nx1 + w, ny1 + h)
+                    self.move_last_orig = (ox, oy)
+                    self._render(force_image=True)
+            return
+
+        if not self.drag_start:
             return
         x0, y0 = self.drag_start
         x1 = max(0, min(self.disp_w, event.x))
@@ -903,7 +1020,14 @@ class PrivacyEditorWindow:
                 if 0 <= close_idx < len(self.rects):
                     self._push_undo()
                     self.rects.pop(close_idx)
+                    self.selected_idx = None
                     self._render(force_image=True)
+            return
+
+        if self.moving_rect_idx is not None:
+            self.moving_rect_idx = None
+            self.move_last_orig = None
+            self.move_pushed_undo = False
             return
 
         if not self.drag_start or event is None:
@@ -917,15 +1041,6 @@ class PrivacyEditorWindow:
             self.canvas.delete(self.temp_rect_id)
             self.temp_rect_id = None
 
-        if abs(x1 - x0) < 6 and abs(y1 - y0) < 6:
-            ox, oy = self._to_orig_coords(x0, y0)
-            hit_idx = self._find_clicked_rect_index(ox, oy)
-            if hit_idx != -1:
-                self._push_undo()
-                self.rects.pop(hit_idx)
-                self._render(force_image=True)
-            return
-
         ox1, oy1 = self._to_orig_coords(x0, y0)
         ox2, oy2 = self._to_orig_coords(x1, y1)
         left, right = sorted((ox1, ox2))
@@ -933,6 +1048,7 @@ class PrivacyEditorWindow:
         if right - left >= 5 and bottom - top >= 5:
             self._push_undo()
             self.rects.append((left, top, right, bottom))
+            self.selected_idx = len(self.rects) - 1
             self._render(force_image=True)
 
     def _get_processed_original(self) -> Image.Image:
@@ -964,14 +1080,14 @@ class PrivacyEditorWindow:
         return result, True
 
     def _draw_rounded_canvas_rect(
-            self, x1: int, y1: int, x2: int, y2: int, r: int = 6, color: str = "#EF4444"
+            self, x1: int, y1: int, x2: int, y2: int, r: int = 6, color: str = "#EF4444", width: int = 2
     ) -> None:
         w, h = x2 - x1, y2 - y1
         if w <= 2 or h <= 2:
             return
         r = min(r, w // 2, h // 2)
         if r <= 1:
-            self.canvas.create_rectangle(x1, y1, x2, y2, outline=color, width=2, tags="mask_overlay")
+            self.canvas.create_rectangle(x1, y1, x2, y2, outline=color, width=width, tags="mask_overlay")
             return
         pts = [
             x1 + r, y1,
@@ -984,16 +1100,30 @@ class PrivacyEditorWindow:
             x1, y1 + r,
             x1, y1,
         ]
-        self.canvas.create_polygon(pts, smooth=True, outline=color, fill="", width=2, tags="mask_overlay")
+        self.canvas.create_polygon(pts, smooth=True, outline=color, fill="", width=width, tags="mask_overlay")
 
     def _draw_close_button(self, bx1: int, by1: int, bx2: int, by2: int, hover: bool = False) -> None:
-        """在打码框右侧垂直居中绘制圆角抗锯齿关闭叉号"""
         size = min(bx2 - bx1, by2 - by1)
         if size < self.CLOSE_BTN_MIN:
             return
         icon = _render_close_icon_cached(size=size, hover=hover)
         self._close_icons.append(icon)
         self.canvas.create_image(bx1, by1, anchor=tk.NW, image=icon, tags="mask_overlay")
+
+    def _redraw_overlays_only(self) -> None:
+        self.canvas.delete("mask_overlay")
+        self._close_icons.clear()
+
+        if self.show_boxes_var.get():
+            for idx, rect in enumerate(self.rects):
+                dx1, dy1, dx2, dy2 = self._get_disp_rect_bounds(rect)
+                is_selected = idx == self.selected_idx
+                color = "#2563EB" if is_selected else self.BOX_COLOR
+                line_w = 3 if is_selected else 2
+                self._draw_rounded_canvas_rect(dx1, dy1, dx2, dy2, r=6, color=color, width=line_w)
+                btn_bounds = self._get_close_button_bounds(dx1, dy1, dx2, dy2)
+                if btn_bounds is not None:
+                    self._draw_close_button(*btn_bounds, hover=(idx == self.hover_close_idx))
 
     def _render(self, force_image: bool = False) -> None:
         self.count_badge.set_text(f"已打码 {len(self.rects)} 处")
@@ -1006,21 +1136,19 @@ class PrivacyEditorWindow:
             self.canvas.create_image(0, 0, anchor=tk.NW, image=self.tk_img, tags="base_img")
             self.canvas.tag_lower("base_img")
 
-        self.canvas.delete("mask_overlay")
-        self._close_icons.clear()
-
-        if self.show_boxes_var.get():
-            for idx, rect in enumerate(self.rects):
-                dx1, dy1, dx2, dy2 = self._get_disp_rect_bounds(rect)
-                self._draw_rounded_canvas_rect(dx1, dy1, dx2, dy2, r=6, color=self.BOX_COLOR)
-                btn_bounds = self._get_close_button_bounds(dx1, dy1, dx2, dy2)
-                if btn_bounds is not None:
-                    self._draw_close_button(*btn_bounds, hover=(idx == self.hover_close_idx))
+        self._redraw_overlays_only()
 
     def _copy_and_close(self) -> None:
         if self._ocr_running:
             return
         final_img = self._get_processed_original()
-        set_image_to_clipboard(final_img)
+        try:
+            ok = set_image_to_clipboard(final_img)
+        except RuntimeError as exc:
+            messagebox.showerror("复制失败", str(exc))
+            return
+        if not ok:
+            messagebox.showerror("复制失败", "无法生成有效的剪贴板图像数据。")
+            return
         messagebox.showinfo("已完成", "打码后的图片已复制到剪贴板，去聊天框按 Ctrl+V 即可发送。")
         self.root.destroy()

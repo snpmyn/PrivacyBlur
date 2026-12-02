@@ -28,11 +28,9 @@ def _passes_luhn(digits: str) -> bool:
 
 class PrivacyDetector:
     def __init__(self, expand_px: int = 3) -> None:
-        # 首次实例化会加载本地内置 ONNX 模型，完全离线
         self.ocr = RapidOCR()
         self.expand_px = expand_px
 
-        # 常见敏感信息正则规则
         self.patterns: Dict[str, re.Pattern[str]] = {
             "手机号": re.compile(r"(?<!\d)1[3-9]\d[\s\-—.]?\d{4}[\s\-—.]?\d{4}(?!\d)"),
             "身份证号": re.compile(
@@ -42,16 +40,24 @@ class PrivacyDetector:
                 r"(?<![a-zA-Z0-9._%+-])[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(?![a-zA-Z0-9._%+-])"
             ),
             "微信号/单号关键词": re.compile(
-                r"(微信号|订单号|快递单号|收货人|地址)[:：]\s*\S+"
+                r"(微信号|订单号|快递单号|收货人|地址|住址|身份证|银行卡)[:：\s]*\S+"
+            ),
+            "车牌号": re.compile(
+                r"(?<![A-Z0-9])[京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵青藏川宁琼使领][A-Z][A-HJ-NP-Z0-9]{4,6}[A-HJ-NP-Z0-9挂学警港澳](?![A-Z0-9])"
+            ),
+            "统一社会信用代码": re.compile(
+                r"(?<![0-9A-Z])[0-9A-HJ-NP-RTUWXY]{2}\d{6}[0-9A-HJ-NP-RTUWXY]{10}(?![0-9A-Z])"
             ),
         }
         self.card_pattern = re.compile(r"(?<!\d)\d{16,19}(?!\d)")
+        self.card_context_keywords = ("卡号", "银行", "储蓄", "借记", "信用", "账户", "尾号")
 
-        # 常见住址关键词（跨行拆分的住址单行也可能只带 1 个词 + 数字）
         self.address_keywords = (
             "省", "市", "区", "县", "镇", "乡", "村",
-            "路", "街", "巷", "胡同", "小区", "单元", "号楼", "号", "室",
+            "路", "街", "巷", "胡同", "大道", "小区", "花园", "广场", "大厦", "苑",
+            "幢", "栋", "单元", "号楼", "室", "户",
         )
+        self.address_prefix_keywords = ("地址", "住址", "收货", "配送", "详址")
         self.number_pattern = re.compile(r"\d+")
 
     def _is_sensitive(self, text: str) -> str:
@@ -64,13 +70,20 @@ class PrivacyDetector:
                 return label
 
         for match in self.card_pattern.finditer(clean_text):
-            if _passes_luhn(match.group(0)):
-                return "银行卡号"
+            digits = match.group(0)
+            if _passes_luhn(digits):
+                if any(k in clean_text for k in ("订单", "快递", "单号", "运单")):
+                    continue
+                if any(k in clean_text for k in self.card_context_keywords) or len(digits) in (16, 19):
+                    return "银行卡号"
 
-        # 含数字且包含至少 1 个地址词时判定为疑似地址（兼顾跨行拆分片段）
-        if self.number_pattern.search(clean_text):
-            if any(kw in clean_text for kw in self.address_keywords):
-                return "疑似地址"
+        matched_kw_count = sum(1 for kw in self.address_keywords if kw in clean_text)
+        has_number = bool(self.number_pattern.search(clean_text))
+        has_addr_prefix = any(pk in clean_text for pk in self.address_prefix_keywords)
+
+        # 命中至少2个地址词，或命中地址词+数字/地址前缀，判定为疑似地址
+        if matched_kw_count >= 2 or (matched_kw_count >= 1 and (has_number or has_addr_prefix)):
+            return "疑似地址"
 
         return ""
 
@@ -84,6 +97,25 @@ class PrivacyDetector:
         x2 = min(width, max(xs) + self.expand_px)
         y2 = min(height, max(ys) + self.expand_px)
         return x1, y1, x2, y2
+
+    @staticmethod
+    def _can_merge_vertical(pts_a: Points, pts_b: Points) -> bool:
+        x_left_a = min(p[0] for p in pts_a)
+        x_right_a = max(p[0] for p in pts_a)
+        x_left_b = min(p[0] for p in pts_b)
+        x_right_b = max(p[0] for p in pts_b)
+
+        overlap_w = min(x_right_a, x_right_b) - max(x_left_a, x_left_b)
+        if overlap_w <= 0:
+            return False
+
+        y_top_a = min(p[1] for p in pts_a)
+        y_bottom_a = max(p[1] for p in pts_a)
+        y_top_b = min(p[1] for p in pts_b)
+        h_a = max(1.0, y_bottom_a - y_top_a)
+
+        gap = y_top_b - y_bottom_a
+        return -h_a * 0.3 <= gap <= h_a * 1.5
 
     def detect(self, image: Image.Image) -> List[BoxInfo]:
         """识别图片中的隐私区域，返回 [(x1, y1, x2, y2, label), ...]"""
@@ -103,22 +135,21 @@ class PrivacyDetector:
             label = self._is_sensitive(text)
             if label:
                 x1, y1, x2, y2 = self._to_expanded_box(points, image.width, image.height)
-                boxes.append((x1, y1, x2, y2, label))
+                box_info: BoxInfo = (x1, y1, x2, y2, label)
+                if box_info not in boxes:
+                    boxes.append(box_info)
 
-        # 合并相邻上下行文本，处理跨行拆分的住址或长字段
-        for i in range(len(parsed) - 1):
-            pts_a, txt_a = parsed[i]
-            pts_b, txt_b = parsed[i + 1]
-            y_bottom_a = max(p[1] for p in pts_a)
-            y_top_b = min(p[1] for p in pts_b)
-            h_a = max(1.0, max(p[1] for p in pts_a) - min(p[1] for p in pts_a))
-            if 0 <= (y_top_b - y_bottom_a) <= h_a * 1.2:
+        sorted_parsed = sorted(parsed, key=lambda entry: sum(p[1] for p in entry[0]) / max(1, len(entry[0])))
+        for i in range(len(sorted_parsed) - 1):
+            pts_a, txt_a = sorted_parsed[i]
+            pts_b, txt_b = sorted_parsed[i + 1]
+            if self._can_merge_vertical(pts_a, pts_b):
                 combined_text = f"{txt_a.strip()}{txt_b.strip()}"
                 label = self._is_sensitive(combined_text)
                 if label:
                     for pts in (pts_a, pts_b):
                         x1, y1, x2, y2 = self._to_expanded_box(pts, image.width, image.height)
-                        candidate = (x1, y1, x2, y2, label)
+                        candidate: BoxInfo = (x1, y1, x2, y2, label)
                         if candidate not in boxes:
                             boxes.append(candidate)
 

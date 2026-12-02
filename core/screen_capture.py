@@ -11,7 +11,7 @@ SM_CYVIRTUALSCREEN = 79
 
 
 def _get_virtual_screen_rect() -> Tuple[int, int, int, int]:
-    """获取 Windows 虚拟屏幕范围 (left, top, width, height)，兼容多屏与 DPI"""
+    """获取 Windows 虚拟屏幕范围 (left, top, width, height)，兼容多屏"""
     windll = getattr(ctypes, "windll", None)
     user32 = getattr(windll, "user32", None) if windll is not None else None
     if user32 is not None and hasattr(user32, "GetSystemMetrics"):
@@ -139,6 +139,18 @@ class _RegionSelector:
         return self.selected_bbox
 
 
+def _grab_bbox_rgb(bbox: Tuple[int, int, int, int]) -> Optional[Image.Image]:
+    try:
+        shot = ImageGrab.grab(bbox=bbox, all_screens=True)
+    except TypeError:
+        shot = ImageGrab.grab(bbox=bbox)
+    except OSError:
+        return None
+    if shot.width <= 0 or shot.height <= 0:
+        return None
+    return shot.convert("RGB")
+
+
 def capture_screen_region(
         root: tk.Tk, hide_window: Optional[tk.Misc] = None
 ) -> Optional[Image.Image]:
@@ -159,14 +171,7 @@ def capture_screen_region(
 
     captured: Optional[Image.Image] = None
     if bbox is not None:
-        try:
-            shot = ImageGrab.grab(bbox=bbox, all_screens=True)
-            captured = shot.convert("RGB")
-        except TypeError:
-            shot = ImageGrab.grab(bbox=bbox)
-            captured = shot.convert("RGB")
-        except OSError:
-            captured = None
+        captured = _grab_bbox_rgb(bbox)
 
     if hide_window is not None and not was_withdrawn:
         try:
