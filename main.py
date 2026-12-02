@@ -1,8 +1,9 @@
 import ctypes
 import sys
 import tkinter as tk
+import tkinter.filedialog as filedialog
+import tkinter.messagebox as messagebox
 from ctypes import wintypes
-from tkinter import filedialog, messagebox
 from typing import Optional, Tuple
 
 from PIL import Image
@@ -10,7 +11,7 @@ from PIL import Image
 from core.clipboard_win import get_image_from_clipboard
 from core.ocr_detector import PrivacyDetector
 from core.screen_capture import capture_screen_region
-from ui.editor_window import PrivacyEditorWindow
+from editor_window import PrivacyEditorWindow
 
 SPI_GETWORKAREA = 0x0030
 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = ctypes.c_void_p(-4)
