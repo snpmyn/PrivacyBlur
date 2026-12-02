@@ -117,7 +117,7 @@ class BoxAnnotation:
     width: int = 3
 
     def as_key(self) -> Tuple[int, int, int, int, str, int]:
-        return (self.x1, self.y1, self.x2, self.y2, self.color, self.width)
+        return self.x1, self.y1, self.x2, self.y2, self.color, self.width
 
 
 @dataclass
@@ -133,7 +133,7 @@ class TextAnnotation:
     custom_h: Optional[int] = None
 
     def as_key(self) -> Tuple[int, int, str, str, int, Optional[int], Optional[int]]:
-        return (self.x, self.y, self.text, self.color, self.font_size, self.custom_w, self.custom_h)
+        return self.x, self.y, self.text, self.color, self.font_size, self.custom_w, self.custom_h
 
 
 @dataclass
