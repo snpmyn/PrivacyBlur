@@ -2716,7 +2716,7 @@ class PrivacyEditorWindow:
                 self.canvas.coords(self.temp_box_id, bx1, by1, bx2, by2)
             else:
                 self.temp_box_id = self.canvas.create_rectangle(
-                    bx1, by1, bx2, by2, outline="#DC2626", width=2, dash=(5, 3)
+                    bx1, by1, bx2, by2, outline=self.SELECTED_BOX_COLOR, width=2, dash=(5, 3)
                 )
             return
 
