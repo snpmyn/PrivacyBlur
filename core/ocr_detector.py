@@ -7,6 +7,7 @@ from rapidocr_onnxruntime import RapidOCR
 
 # 矩形坐标类型: (x1, y1, x2, y2, 标签)
 BoxInfo = Tuple[int, int, int, int, str]
+Points = List[List[float]]
 
 
 def _passes_luhn(digits: str) -> bool:
@@ -32,7 +33,7 @@ class PrivacyDetector:
         self.expand_px = expand_px
 
         # 常见敏感信息正则规则
-        self.patterns: Dict[str, re.Pattern] = {
+        self.patterns: Dict[str, re.Pattern[str]] = {
             "手机号": re.compile(r"(?<!\d)1[3-9]\d[\s\-—.]?\d{4}[\s\-—.]?\d{4}(?!\d)"),
             "身份证号": re.compile(
                 r"(?<!\d)\d{6}[\s\-—.]?\d{8}[\s\-—.]?\d{3}[\s\-—.]?[\dXx](?![\dXx])"
@@ -74,7 +75,7 @@ class PrivacyDetector:
         return ""
 
     def _to_expanded_box(
-            self, points: List[List[float]], width: int, height: int
+            self, points: Points, width: int, height: int
     ) -> Tuple[int, int, int, int]:
         xs = [int(p[0]) for p in points]
         ys = [int(p[1]) for p in points]
@@ -93,9 +94,11 @@ class PrivacyDetector:
         if not result:
             return boxes
 
-        parsed: List[Tuple[List[List[float]], str]] = []
+        parsed: List[Tuple[Points, str]] = []
         for item in result:
-            points, text, _ = item
+            raw_points, raw_text, _ = item
+            points: Points = [[float(p[0]), float(p[1])] for p in raw_points]
+            text = str(raw_text)
             parsed.append((points, text))
             label = self._is_sensitive(text)
             if label:

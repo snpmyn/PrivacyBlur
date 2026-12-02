@@ -1,6 +1,5 @@
 import json
 import threading
-import time
 import tkinter as tk
 from functools import lru_cache, partial
 from pathlib import Path
@@ -169,6 +168,7 @@ class RoundedPillButton(tk.Label):
 
         self._is_hovered = False
         self._is_active = False
+        self._is_disabled = False
         self._photo: Optional[ImageTk.PhotoImage] = None
 
         self._refresh_photo()
@@ -180,6 +180,15 @@ class RoundedPillButton(tk.Label):
     def _hex_to_rgba(hex_str: str) -> RgbaColor:
         h = hex_str.lstrip("#")
         return int(h[:2], 16), int(h[2:4], 16), int(h[4:6], 16), 255
+
+    def set_disabled(self, disabled: bool) -> None:
+        if self._is_disabled == disabled:
+            return
+        self._is_disabled = disabled
+        if disabled:
+            self._is_hovered = False
+        self.configure(cursor="arrow" if disabled else "hand2")
+        self._refresh_photo()
 
     def set_active(self, active: bool) -> None:
         if self._is_active == active:
@@ -211,7 +220,7 @@ class RoundedPillButton(tk.Label):
             bg = self.active_rgba
             fg = self.active_fg_rgba
             border = None
-        elif self._is_hovered:
+        elif self._is_hovered and not self._is_disabled:
             bg = self.hover_rgba
             fg = self.fg_rgba
             border = self.border_rgba
@@ -219,6 +228,9 @@ class RoundedPillButton(tk.Label):
             bg = self.bg_rgba
             fg = self.fg_rgba
             border = self.border_rgba
+
+        if self._is_disabled and not self._is_active:
+            fg = (fg[0], fg[1], fg[2], 125)
 
         rgba_img = _render_pill_rgba_cached(
             width=self.width,
@@ -236,6 +248,8 @@ class RoundedPillButton(tk.Label):
         self.configure(image=photo)
 
     def _on_enter(self, _event: Any = None) -> None:
+        if self._is_disabled:
+            return
         self._is_hovered = True
         self._refresh_photo()
 
@@ -244,6 +258,8 @@ class RoundedPillButton(tk.Label):
         self._refresh_photo()
 
     def _on_click(self, _event: Any = None) -> None:
+        if self._is_disabled:
+            return
         self.command()
 
 
@@ -259,6 +275,12 @@ class PrivacyEditorWindow:
     CLOSE_BTN_MIN = 11
     CLOSE_RIGHT_PAD = 8
     CLOSE_V_PAD = 5
+    _OCR_SPINNER_FRAMES = (
+        "识别中 ·",
+        "识别中 ··",
+        "识别中 ···",
+        "识别中 ··",
+    )
 
     def __init__(
             self,
@@ -301,18 +323,15 @@ class PrivacyEditorWindow:
         self.tk_img: Optional[ImageTk.PhotoImage] = None
         self._close_icons: List[ImageTk.PhotoImage] = []
         self.mode_buttons: dict[str, RoundedPillButton] = {}
+        self._locked_buttons: List[RoundedPillButton] = []
 
         self._ocr_running: bool = False
         self._detect_seq: int = 0
-        self._status_message: Optional[str] = None
-        self._progress_ratio: float = 0.0
-        self._indeterminate_progress: bool = False
-        self._anim_after_id: Optional[str] = None
-        self._last_geom: Tuple[int, int, int, int] = (0, 0, 0, 0)
+        self._ocr_anim_after_id: Optional[str] = None
+        self._ocr_anim_idx: int = 0
         self._is_closed: bool = False
 
         self.root.bind("<Destroy>", self._on_root_destroy, add="+")
-        self.root.bind("<Configure>", self._on_window_configure, add="+")
 
         self._build_ui()
         self._bind_shortcuts()
@@ -321,38 +340,13 @@ class PrivacyEditorWindow:
         self._render(force_image=True)
 
         if self.auto_ocr_enabled:
-            self._start_ocr_detection(message="正在加载 OCR 模型并识别敏感信息…")
-
-    def _on_window_configure(self, event: Any = None) -> None:
-        if self._is_closed or event is None:
-            return
-        if event.widget not in (self.root, self.canvas):
-            return
-        try:
-            geom = (
-                self.root.winfo_width(),
-                self.root.winfo_height(),
-                self.canvas.winfo_width(),
-                self.canvas.winfo_height(),
-            )
-        except tk.TclError:
-            return
-        if geom == self._last_geom:
-            return
-        self._last_geom = geom
-        if self._status_message:
-            self._draw_center_overlay()
+            self._start_ocr_detection()
 
     def _on_root_destroy(self, event: Any = None) -> None:
         if event is not None and event.widget is not self.root:
             return
         self._is_closed = True
-        if self._anim_after_id is not None:
-            try:
-                self.root.after_cancel(self._anim_after_id)
-            except tk.TclError:
-                pass
-            self._anim_after_id = None
+        self._stop_ocr_button_animation()
 
     def _build_ui(self) -> None:
         toolbar_wrap = tk.Frame(self.root, bg=self.BG_APP, padx=16, pady=12)
@@ -401,24 +395,28 @@ class PrivacyEditorWindow:
             )
             btn.pack(side=tk.LEFT, padx=3)
             self.mode_buttons[val] = btn
+            self._locked_buttons.append(btn)
 
         tk.Frame(toolbar, bg="#E2E8F0", width=1, height=22).pack(side=tk.LEFT, padx=10)
 
-        RoundedPillButton(
+        self.ocr_btn = RoundedPillButton(
             toolbar,
             text="一键 OCR 打码",
             command=self._on_manual_ocr_click,
-            width=106,
+            width=114,
             height=32,
             radius=16,
             bg_hex="#EFF6FF",
             hover_hex="#DBEAFE",
+            active_hex=self.ACCENT,
             fg_hex=self.ACCENT,
+            active_fg_hex="#FFFFFF",
             border_hex="#BFDBFE",
             font_size=12,
             bold=True,
             parent_bg=self.BG_CARD,
-        ).pack(side=tk.LEFT, padx=3)
+        )
+        self.ocr_btn.pack(side=tk.LEFT, padx=3)
 
         self.auto_ocr_btn = RoundedPillButton(
             toolbar,
@@ -436,6 +434,7 @@ class PrivacyEditorWindow:
             parent_bg=self.BG_CARD,
         )
         self.auto_ocr_btn.pack(side=tk.LEFT, padx=3)
+        self._locked_buttons.append(self.auto_ocr_btn)
 
         self.box_toggle_btn = RoundedPillButton(
             toolbar,
@@ -453,10 +452,11 @@ class PrivacyEditorWindow:
             parent_bg=self.BG_CARD,
         )
         self.box_toggle_btn.pack(side=tk.LEFT, padx=3)
+        self._locked_buttons.append(self.box_toggle_btn)
 
         tk.Frame(toolbar, bg="#E2E8F0", width=1, height=22).pack(side=tk.LEFT, padx=10)
 
-        RoundedPillButton(
+        self.capture_btn = RoundedPillButton(
             toolbar,
             text="截图",
             command=self._capture_new_region,
@@ -470,9 +470,11 @@ class PrivacyEditorWindow:
             font_size=12,
             bold=True,
             parent_bg=self.BG_CARD,
-        ).pack(side=tk.LEFT, padx=3)
+        )
+        self.capture_btn.pack(side=tk.LEFT, padx=3)
+        self._locked_buttons.append(self.capture_btn)
 
-        RoundedPillButton(
+        self.undo_btn = RoundedPillButton(
             toolbar,
             text="撤销",
             command=self._undo,
@@ -485,9 +487,11 @@ class PrivacyEditorWindow:
             border_hex="#CBD5E1",
             font_size=12,
             parent_bg=self.BG_CARD,
-        ).pack(side=tk.LEFT, padx=3)
+        )
+        self.undo_btn.pack(side=tk.LEFT, padx=3)
+        self._locked_buttons.append(self.undo_btn)
 
-        RoundedPillButton(
+        self.clear_btn = RoundedPillButton(
             toolbar,
             text="清空",
             command=self._clear_all,
@@ -500,9 +504,11 @@ class PrivacyEditorWindow:
             border_hex="#FECACA",
             font_size=12,
             parent_bg=self.BG_CARD,
-        ).pack(side=tk.LEFT, padx=3)
+        )
+        self.clear_btn.pack(side=tk.LEFT, padx=3)
+        self._locked_buttons.append(self.clear_btn)
 
-        RoundedPillButton(
+        self.copy_btn = RoundedPillButton(
             toolbar,
             text="复制并完成",
             command=self._copy_and_close,
@@ -516,7 +522,9 @@ class PrivacyEditorWindow:
             font_size=13,
             bold=True,
             parent_bg=self.BG_CARD,
-        ).pack(side=tk.RIGHT)
+        )
+        self.copy_btn.pack(side=tk.RIGHT)
+        self._locked_buttons.append(self.copy_btn)
 
         self.count_badge = RoundedPillButton(
             toolbar,
@@ -565,8 +573,62 @@ class PrivacyEditorWindow:
         self.canvas.bind("<Motion>", self._on_mouse_move)
 
     def _bind_shortcuts(self) -> None:
-        self.root.bind("<Control-z>", lambda _e: self._undo())
-        self.root.bind("<Control-Z>", lambda _e: self._undo())
+        self.root.bind("<Control-z>", self._on_undo_shortcut)
+        self.root.bind("<Control-Z>", self._on_undo_shortcut)
+
+    def _on_undo_shortcut(self, _event: Any = None) -> None:
+        if self._ocr_running:
+            return
+        self._undo()
+
+    def _set_ocr_lock_state(self, locked: bool) -> None:
+        """OCR 识别期间锁定其他按钮与画布操作"""
+        for btn in self._locked_buttons:
+            btn.set_disabled(locked)
+        if locked:
+            self.drag_start = None
+            self.pressed_close_idx = None
+            self.hover_close_idx = None
+            if self.temp_rect_id:
+                self.canvas.delete(self.temp_rect_id)
+                self.temp_rect_id = None
+            self.canvas.configure(cursor="watch")
+        else:
+            self.canvas.configure(cursor="crosshair")
+
+    def _start_ocr_button_animation(self) -> None:
+        self._stop_ocr_button_animation()
+        self._ocr_anim_idx = 0
+        self.ocr_btn.set_active(True)
+        self.ocr_btn.set_disabled(True)
+        self._tick_ocr_button_animation()
+
+    def _tick_ocr_button_animation(self) -> None:
+        self._ocr_anim_after_id = None
+        if self._is_closed or not self._ocr_running:
+            return
+        frame = self._OCR_SPINNER_FRAMES[self._ocr_anim_idx % len(self._OCR_SPINNER_FRAMES)]
+        self._ocr_anim_idx += 1
+        self.ocr_btn.set_text(frame)
+        try:
+            self._ocr_anim_after_id = self.root.after(220, self._tick_ocr_button_animation)
+        except tk.TclError:
+            self._ocr_anim_after_id = None
+
+    def _stop_ocr_button_animation(self) -> None:
+        if self._ocr_anim_after_id is not None:
+            try:
+                self.root.after_cancel(self._ocr_anim_after_id)
+            except tk.TclError:
+                pass
+            self._ocr_anim_after_id = None
+        if not self._is_closed:
+            try:
+                self.ocr_btn.set_active(False)
+                self.ocr_btn.set_disabled(False)
+                self.ocr_btn.set_text("一键 OCR 打码")
+            except tk.TclError:
+                pass
 
     def _sync_auto_ocr_button(self) -> None:
         if self.auto_ocr_enabled:
@@ -587,29 +649,28 @@ class PrivacyEditorWindow:
             )
 
     def _toggle_auto_ocr(self) -> None:
+        if self._ocr_running:
+            return
         self.auto_ocr_enabled = not self.auto_ocr_enabled
         _save_auto_ocr_pref(self.auto_ocr_enabled)
         self._sync_auto_ocr_button()
-        if self.auto_ocr_enabled and not self.rects and not self._ocr_running:
-            self._start_ocr_detection(message="正在加载 OCR 模型并识别敏感信息…")
+        if self.auto_ocr_enabled and not self.rects:
+            self._start_ocr_detection()
 
     def _on_manual_ocr_click(self) -> None:
         if self._ocr_running:
             return
-        self._start_ocr_detection(message="正在识别当前图片中的敏感信息…")
+        self._start_ocr_detection()
 
-    def _start_ocr_detection(self, message: str = "正在识别敏感信息…") -> None:
-        if self._is_closed:
+    def _start_ocr_detection(self) -> None:
+        if self._is_closed or self._ocr_running:
             return
         self._detect_seq += 1
         seq = self._detect_seq
         snapshot_img = self.original_image.copy()
         self._ocr_running = True
-        self._show_center_progress(
-            message=message,
-            progress=0.15,
-            indeterminate=True,
-        )
+        self._set_ocr_lock_state(True)
+        self._start_ocr_button_animation()
         threading.Thread(
             target=self._detect_worker,
             args=(seq, snapshot_img),
@@ -617,7 +678,7 @@ class PrivacyEditorWindow:
         ).start()
 
     def _capture_new_region(self) -> None:
-        if self._is_closed:
+        if self._is_closed or self._ocr_running:
             return
         captured = capture_screen_region(self.root, hide_window=self.root)
         if captured is None or self._is_closed:
@@ -625,7 +686,8 @@ class PrivacyEditorWindow:
 
         self._detect_seq += 1
         self._ocr_running = False
-        self._hide_center_progress()
+        self._stop_ocr_button_animation()
+        self._set_ocr_lock_state(False)
 
         self.original_image = captured.convert("RGB")
         max_w, max_h = 1120, 700
@@ -654,154 +716,11 @@ class PrivacyEditorWindow:
         self._render(force_image=True)
 
         if self.auto_ocr_enabled:
-            self._start_ocr_detection(message="正在识别新截图中的敏感信息…")
-
-    def _show_center_progress(
-            self,
-            message: str,
-            progress: float = 0.0,
-            indeterminate: bool = True,
-    ) -> None:
-        if self._is_closed:
-            return
-        self._status_message = message
-        self._progress_ratio = max(0.0, min(1.0, progress))
-        self._indeterminate_progress = indeterminate
-        self._draw_center_overlay()
-        if indeterminate and self._anim_after_id is None:
-            self._schedule_progress_tick()
-
-    def _hide_center_progress(self) -> None:
-        self._status_message = None
-        self._indeterminate_progress = False
-        if self._anim_after_id is not None:
-            try:
-                self.root.after_cancel(self._anim_after_id)
-            except tk.TclError:
-                pass
-            self._anim_after_id = None
-        self.canvas.delete("status_overlay")
-
-    def _schedule_progress_tick(self) -> None:
-        if self._is_closed or not self._indeterminate_progress or not self._status_message:
-            self._anim_after_id = None
-            return
-        try:
-            self._anim_after_id = self.root.after(70, self._on_progress_tick)
-        except tk.TclError:
-            self._anim_after_id = None
-
-    def _on_progress_tick(self) -> None:
-        self._anim_after_id = None
-        if self._is_closed or not self._indeterminate_progress or not self._status_message:
-            return
-        self._progress_ratio = (self._progress_ratio + 0.045) % 1.0
-        self._draw_center_overlay()
-        self._schedule_progress_tick()
-
-    def _get_overlay_center(self) -> Tuple[int, int, int, int]:
-        """始终以整个软件大框（self.root）的中心为基准，映射到画布坐标系"""
-        root_w = self.root.winfo_width()
-        root_h = self.root.winfo_height()
-        win_w = root_w if root_w > 1 else self.canvas.winfo_width()
-        win_h = root_h if root_h > 1 else self.canvas.winfo_height()
-
-        target_root_x = win_w // 2
-        target_root_y = win_h // 2
-
-        try:
-            root_x = self.root.winfo_rootx()
-            root_y = self.root.winfo_rooty()
-            canvas_x = self.canvas.winfo_rootx()
-            canvas_y = self.canvas.winfo_rooty()
-            cx = (root_x + target_root_x) - canvas_x
-            cy = (root_y + target_root_y) - canvas_y
-        except tk.TclError:
-            cw = self.canvas.winfo_width()
-            ch = self.canvas.winfo_height()
-            cx = (cw if cw > 1 else self.disp_w) // 2
-            cy = (ch if ch > 1 else self.disp_h) // 2
-
-        return cx, cy, win_w, win_h
-
-    def _draw_center_overlay(self) -> None:
-        self.canvas.delete("status_overlay")
-        if not self._status_message:
-            return
-
-        cx, cy, area_w, _ = self._get_overlay_center()
-        card_w = min(340, max(220, area_w - 40))
-        card_h = 78
-
-        x1 = cx - card_w // 2
-        y1 = cy - card_h // 2
-        x2 = cx + card_w // 2
-        y2 = cy + card_h // 2
-
-        self.canvas.create_rectangle(
-            x1,
-            y1,
-            x2,
-            y2,
-            fill="#FFFFFF",
-            outline="#CBD5E1",
-            width=1,
-            tags="status_overlay",
-        )
-        self.canvas.create_text(
-            cx,
-            y1 + 26,
-            text=self._status_message,
-            fill=self.TEXT_PRIMARY,
-            font=("Microsoft YaHei", 10, "bold"),
-            tags="status_overlay",
-        )
-
-        bar_x1 = x1 + 24
-        bar_x2 = x2 - 24
-        bar_y1 = y1 + 48
-        bar_y2 = bar_y1 + 8
-        bar_len = max(10, bar_x2 - bar_x1)
-
-        self.canvas.create_rectangle(
-            bar_x1,
-            bar_y1,
-            bar_x2,
-            bar_y2,
-            fill="#E2E8F0",
-            outline="",
-            tags="status_overlay",
-        )
-
-        if self._indeterminate_progress:
-            seg_w = max(36, int(bar_len * 0.28))
-            offset = int(self._progress_ratio * (bar_len + seg_w)) - seg_w
-            fill_x1 = max(bar_x1, bar_x1 + offset)
-            fill_x2 = min(bar_x2, bar_x1 + offset + seg_w)
-            if fill_x2 > fill_x1:
-                self.canvas.create_rectangle(
-                    fill_x1,
-                    bar_y1,
-                    fill_x2,
-                    bar_y2,
-                    fill=self.ACCENT,
-                    outline="",
-                    tags="status_overlay",
-                )
-        else:
-            fill_x2 = bar_x1 + int(bar_len * self._progress_ratio)
-            if fill_x2 > bar_x1:
-                self.canvas.create_rectangle(
-                    bar_x1,
-                    bar_y1,
-                    fill_x2,
-                    bar_y2,
-                    fill=self.ACCENT,
-                    outline="",
-                    tags="status_overlay",
-                )
+            self._start_ocr_detection()
 
     def _set_mode(self, mode: str) -> None:
+        if self._ocr_running:
+            return
         self.mode_var.set(mode)
         self._sync_mode_buttons()
         self._render(force_image=True)
@@ -812,6 +731,8 @@ class PrivacyEditorWindow:
             btn.set_active(val == current)
 
     def _toggle_boxes(self) -> None:
+        if self._ocr_running:
+            return
         next_state = not self.show_boxes_var.get()
         self.show_boxes_var.set(next_state)
         self.box_toggle_btn.set_text("隐藏框线" if next_state else "显示框线")
@@ -835,9 +756,10 @@ class PrivacyEditorWindow:
         if seq != self._detect_seq:
             return
         self._ocr_running = False
+        self._stop_ocr_button_animation()
         if self._is_closed or not self.root.winfo_exists():
             return
-        self._hide_center_progress()
+        self._set_ocr_lock_state(False)
         if detected_rects:
             self._push_undo()
             merged = list(self.rects)
@@ -853,13 +775,13 @@ class PrivacyEditorWindow:
         self.undo_stack.append(list(self.rects))
 
     def _undo(self) -> None:
-        if not self.undo_stack:
+        if self._ocr_running or not self.undo_stack:
             return
         self.rects = self.undo_stack.pop()
         self._render(force_image=True)
 
     def _clear_all(self) -> None:
-        if not self.rects:
+        if self._ocr_running or not self.rects:
             return
         self._push_undo()
         self.rects = []
@@ -923,7 +845,7 @@ class PrivacyEditorWindow:
         return -1
 
     def _on_mouse_move(self, event: Any = None) -> None:
-        if self.drag_start or event is None:
+        if self._ocr_running or self.drag_start or event is None:
             return
         close_idx = self._find_clicked_close_button_index(event.x, event.y)
         new_hover = close_idx if close_idx != -1 else None
@@ -939,7 +861,7 @@ class PrivacyEditorWindow:
         self.canvas.configure(cursor="hand2" if hit != -1 else "crosshair")
 
     def _on_mouse_down(self, event: Any = None) -> None:
-        if event is None:
+        if self._ocr_running or event is None:
             return
         close_idx = self._find_clicked_close_button_index(event.x, event.y)
         if close_idx != -1:
@@ -953,7 +875,7 @@ class PrivacyEditorWindow:
             self.temp_rect_id = None
 
     def _on_mouse_drag(self, event: Any = None) -> None:
-        if self.pressed_close_idx is not None:
+        if self._ocr_running or self.pressed_close_idx is not None:
             return
         if not self.drag_start or event is None:
             return
@@ -968,6 +890,8 @@ class PrivacyEditorWindow:
             )
 
     def _on_mouse_up(self, event: Any = None) -> None:
+        if self._ocr_running:
+            return
         if self.pressed_close_idx is not None:
             close_idx = self.pressed_close_idx
             self.pressed_close_idx = None
@@ -1074,7 +998,6 @@ class PrivacyEditorWindow:
     def _render(self, force_image: bool = False) -> None:
         self.count_badge.set_text(f"已打码 {len(self.rects)} 处")
 
-        t_start = time.perf_counter()
         display_img, rebuilt = self._get_display_image(force_image=force_image)
 
         if rebuilt or self.tk_img is None:
@@ -1094,22 +1017,9 @@ class PrivacyEditorWindow:
                 if btn_bounds is not None:
                     self._draw_close_button(*btn_bounds, hover=(idx == self.hover_close_idx))
 
-        if self._status_message:
-            self._draw_center_overlay()
-
-        elapsed_ms = (time.perf_counter() - t_start) * 1000
-        if rebuilt and elapsed_ms > 250 and not self._status_message:
-            self._show_center_progress(
-                message=f"图片渲染完成（{elapsed_ms:.0f} ms）",
-                progress=1.0,
-                indeterminate=False,
-            )
-            try:
-                self.root.after(600, self._hide_center_progress)
-            except tk.TclError:
-                pass
-
     def _copy_and_close(self) -> None:
+        if self._ocr_running:
+            return
         final_img = self._get_processed_original()
         set_image_to_clipboard(final_img)
         messagebox.showinfo("已完成", "打码后的图片已复制到剪贴板，去聊天框按 Ctrl+V 即可发送。")

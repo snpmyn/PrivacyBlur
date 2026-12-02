@@ -72,14 +72,14 @@ class _RegionSelector:
         self.canvas.bind("<ButtonPress-3>", lambda _e: self._cancel())
         self.top.bind("<Escape>", lambda _e: self._cancel())
 
-    def _on_press(self, event: tk.Event) -> None:
+    def _on_press(self, event: "tk.Event[tk.Canvas]") -> None:
         self.start_x = int(event.x)
         self.start_y = int(event.y)
         if self.rect_id is not None:
             self.canvas.delete(self.rect_id)
             self.rect_id = None
 
-    def _on_drag(self, event: tk.Event) -> None:
+    def _on_drag(self, event: "tk.Event[tk.Canvas]") -> None:
         if self.start_x is None or self.start_y is None:
             return
         cur_x = max(0, min(self.vw, int(event.x)))
@@ -96,7 +96,7 @@ class _RegionSelector:
         else:
             self.canvas.coords(self.rect_id, self.start_x, self.start_y, cur_x, cur_y)
 
-    def _on_release(self, event: tk.Event) -> None:
+    def _on_release(self, event: "tk.Event[tk.Canvas]") -> None:
         if self.start_x is None or self.start_y is None:
             return
         end_x = max(0, min(self.vw, int(event.x)))
