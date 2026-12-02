@@ -1,4 +1,6 @@
+import threading
 import tkinter as tk
+from functools import partial
 from tkinter import messagebox
 from typing import Any, Callable, List, Optional, Tuple, Union
 
@@ -190,6 +192,10 @@ class PrivacyEditorWindow:
         self.disp_w = max(1, int(self.original_image.width * self.scale))
         self.disp_h = max(1, int(self.original_image.height * self.scale))
 
+        self._base_disp_image = self.original_image.resize(
+            (self.disp_w, self.disp_h), Image.Resampling.BILINEAR
+        )
+
         self.rects: List[Rect] = []
         self.undo_stack: List[List[Rect]] = []
 
@@ -202,12 +208,13 @@ class PrivacyEditorWindow:
 
         self._build_ui()
         self._bind_shortcuts()
-        self._run_auto_detect()
         self._sync_mode_buttons()
         self._render()
 
+        if self.detector:
+            threading.Thread(target=self._detect_worker, daemon=True).start()
+
     def _build_ui(self) -> None:
-        # 顶部圆润工具栏卡片
         toolbar_wrap = tk.Frame(self.root, bg=self.BG_APP, padx=16, pady=12)
         toolbar_wrap.pack(fill=tk.X)
 
@@ -255,7 +262,6 @@ class PrivacyEditorWindow:
             btn.pack(side=tk.LEFT, padx=3)
             self.mode_buttons[val] = btn
 
-        # 分隔线
         tk.Frame(toolbar, bg="#E2E8F0", width=1, height=22).pack(side=tk.LEFT, padx=12)
 
         self.box_toggle_btn = RoundedPillButton(
@@ -305,7 +311,6 @@ class PrivacyEditorWindow:
             parent_bg=self.BG_CARD,
         ).pack(side=tk.LEFT, padx=3)
 
-        # 右侧主操作按钮
         RoundedPillButton(
             toolbar,
             text="复制并完成",
@@ -341,7 +346,6 @@ class PrivacyEditorWindow:
         self.count_badge.unbind("<Button-1>")
         self.count_badge.pack(side=tk.RIGHT, padx=(0, 10))
 
-        # 画布区域
         canvas_wrap = tk.Frame(self.root, bg=self.BG_APP, padx=16)
         canvas_wrap.pack()
 
@@ -360,7 +364,6 @@ class PrivacyEditorWindow:
         self.canvas.bind("<ButtonRelease-1>", self._on_mouse_up)
         self.canvas.bind("<Motion>", self._on_mouse_move)
 
-        # 底部柔和提示栏
         tk.Label(
             self.root,
             text="拖动鼠标添加新打码框  ·  单击红色框线移除误标  ·  Ctrl+Z 撤销  ·  纯本地处理不上传",
@@ -390,11 +393,22 @@ class PrivacyEditorWindow:
         self.box_toggle_btn.set_text("隐藏框线" if next_state else "显示框线")
         self._render()
 
-    def _run_auto_detect(self) -> None:
+    def _detect_worker(self) -> None:
         if not self.detector:
             return
         detected: List[BoxWithLabel] = self.detector.detect(self.original_image)
-        self.rects = [(x1, y1, x2, y2) for (x1, y1, x2, y2, _) in detected]
+        new_rects = [(x1, y1, x2, y2) for (x1, y1, x2, y2, _) in detected]
+        try:
+            if self.root.winfo_exists():
+                self.root.after(0, partial(self._apply_detected_rects, new_rects))
+        except tk.TclError:
+            pass
+
+    def _apply_detected_rects(self, detected_rects: List[Rect]) -> None:
+        if not self.root.winfo_exists():
+            return
+        self.rects = detected_rects
+        self._render()
 
     def _push_undo(self) -> None:
         self.undo_stack.append(list(self.rects))
@@ -517,8 +531,12 @@ class PrivacyEditorWindow:
     def _render(self) -> None:
         self.count_badge.set_text(f"已打码 {len(self.rects)} 处")
 
-        processed = self._get_processed_original()
-        display_img = processed.resize((self.disp_w, self.disp_h), Image.Resampling.BILINEAR)
+        if self.rects:
+            processed = self._get_processed_original()
+            display_img = processed.resize((self.disp_w, self.disp_h), Image.Resampling.BILINEAR)
+        else:
+            display_img = self._base_disp_image
+
         self.tk_img = ImageTk.PhotoImage(display_img)
 
         self.canvas.delete("all")

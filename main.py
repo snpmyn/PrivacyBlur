@@ -83,11 +83,12 @@ def main() -> None:
         root.destroy()
         return
 
-    root.deiconify()
-    root.update_idletasks()
-
     detector = PrivacyDetector()
     PrivacyEditorWindow(root, source_image, detector=detector)
+
+    # 先完成控件布局与首帧渲染，再显示完整窗口，避免先闪现小框再变大
+    root.update_idletasks()
+    root.deiconify()
     root.mainloop()
 
 
