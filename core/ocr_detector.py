@@ -61,6 +61,10 @@ class PrivacyDetector:
             "路", "街", "巷", "胡同", "大道", "小区", "花园", "广场", "大厦", "苑",
             "幢", "栋", "单元", "号楼", "号", "室", "户",
         )
+        self.place_keywords = (
+            "路", "街", "巷", "胡同", "大道", "小区", "花园", "广场", "大厦", "苑",
+        )
+        self.unit_keywords = ("幢", "栋", "单元", "号楼", "号", "室", "户")
         self.address_prefix_keywords = ("地址", "住址", "收货", "配送", "详址")
         self.number_pattern = re.compile(r"\d+")
 
@@ -84,9 +88,17 @@ class PrivacyDetector:
         matched_kw_count = sum(1 for kw in self.address_keywords if kw in clean_text)
         has_number = bool(self.number_pattern.search(clean_text))
         has_addr_prefix = any(pk in clean_text for pk in self.address_prefix_keywords)
+        has_place_and_unit = (
+                any(pk in clean_text for pk in self.place_keywords)
+                and any(uk in clean_text for uk in self.unit_keywords)
+                and has_number
+        )
 
-        # 命中至少2个地址词，或命中地址词+数字/地址前缀，判定为疑似地址
-        if matched_kw_count >= 2 or (matched_kw_count >= 1 and (has_number or has_addr_prefix)):
+        if (
+                matched_kw_count >= 2
+                or has_place_and_unit
+                or (has_addr_prefix and (matched_kw_count >= 1 or has_number))
+        ):
             return "疑似地址"
 
         return ""
@@ -102,8 +114,8 @@ class PrivacyDetector:
         if label == "疑似地址":
             return (
                     any(pk in clean for pk in self.address_prefix_keywords)
-                    or any(kw in clean for kw in self.address_keywords)
-                    or bool(self.number_pattern.search(clean))
+                    or sum(1 for kw in self.address_keywords if kw in clean) >= 2
+                    or (any(pk in clean for pk in self.place_keywords) and bool(self.number_pattern.search(clean)))
             )
 
         if label == "微信号/单号关键词":
@@ -116,9 +128,7 @@ class PrivacyDetector:
 
         if label == "银行卡号":
             digits = _normalize_card_digits(clean)
-            return any(k in clean for k in self.card_context_keywords) or (
-                    digits.isdigit() and 12 <= len(digits) <= 19
-            )
+            return any(k in clean for k in self.card_context_keywords) or _passes_luhn(digits)
 
         return False
 

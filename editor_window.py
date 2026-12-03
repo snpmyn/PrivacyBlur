@@ -779,6 +779,8 @@ class PrivacyEditorWindow:
     def _start_ocr_detection(self) -> None:
         if self._is_closed or self._ocr_running or not self.has_image:
             return
+        if self.detector is None:
+            self.detector = PrivacyDetector()
         self._detect_seq += 1
         seq = self._detect_seq
         snapshot_img = self.original_image.copy()
@@ -1421,7 +1423,7 @@ class PrivacyEditorWindow:
                     self.rects[idx] = (nx1, ny1, nx1 + w, ny1 + h)
                     self.move_last_orig = (ox, oy)
                     self._geom_dirty_during_drag = True
-                    self._redraw_overlays_only()
+                    self._render(force_image=True)
             return
 
         if not self.drag_start:

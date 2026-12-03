@@ -8,7 +8,6 @@ from typing import Optional, Tuple
 from PIL import Image
 
 from core.clipboard_win import get_image_from_clipboard
-from core.ocr_detector import PrivacyDetector
 from editor_window import PrivacyEditorWindow
 
 SPI_GETWORKAREA = 0x0030
@@ -113,8 +112,7 @@ def main() -> None:
         return
 
     source_image, has_image = loaded
-    detector = PrivacyDetector()
-    PrivacyEditorWindow(root, source_image, detector=detector, has_image=has_image)
+    PrivacyEditorWindow(root, source_image, detector=None, has_image=has_image)
 
     _center_window_with_fixed_width(root)
     root.deiconify()
