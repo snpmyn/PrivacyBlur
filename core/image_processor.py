@@ -30,6 +30,7 @@ def apply_privacy_masks(
         mosaic_size: int = 12,
         block_color: RgbColor = (30, 30, 30),
         color: Optional[ColorInput] = None,
+        blur_radius: float = 8.0,
 ) -> Image.Image:
     """
     对指定矩形区域列表进行局部打码
@@ -41,6 +42,7 @@ def apply_privacy_masks(
 
     draw = ImageDraw.Draw(result)
     safe_mosaic = max(4, mosaic_size)
+    safe_blur_radius = max(0.5, float(blur_radius))
     fill_rgb = _parse_rgb_color(color, block_color)
     img_w, img_h = result.size
 
@@ -55,7 +57,7 @@ def apply_privacy_masks(
             draw.rectangle([left, top, right, bottom], fill=fill_rgb)
         elif mode == "blur":
             region = result.crop((left, top, right, bottom))
-            blurred = region.filter(ImageFilter.GaussianBlur(radius=12))
+            blurred = region.filter(ImageFilter.GaussianBlur(radius=safe_blur_radius))
             result.paste(blurred, (left, top))
         else:
             region = result.crop((left, top, right, bottom))

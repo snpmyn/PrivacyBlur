@@ -1,6 +1,6 @@
 import math
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import List, Optional, Tuple, Union
 
 from PIL import Image, ImageDraw, ImageFilter
 
@@ -8,6 +8,7 @@ from core.image_processor import apply_privacy_masks
 from ui.widgets import FontType, load_font_cached
 
 Rect = Tuple[int, int, int, int]
+FillColor = Optional[Union[int, str, Tuple[int, ...]]]
 
 
 @dataclass
@@ -64,6 +65,25 @@ def normalize_shape_rect(x1: int, y1: int, x2: int, y2: int, shape: str) -> Rect
     return cx - half, cy - half, cx - half + side, cy - half + side
 
 
+def _draw_normalized_shapes(
+        draw: ImageDraw.ImageDraw,
+        rects: List[Rect],
+        shape: str,
+        fill: FillColor,
+) -> None:
+    for rect in rects:
+        x1, y1, x2, y2 = normalize_shape_rect(*rect, shape=shape)
+        if x2 <= x1 or y2 <= y1:
+            continue
+        if shape in ("ellipse", "circle"):
+            draw.ellipse([x1, y1, x2, y2], fill=fill)
+        elif shape == "round_rect":
+            radius = max(4, min(28, min(x2 - x1, y2 - y1) // 4))
+            draw.rounded_rectangle([x1, y1, x2, y2], radius=radius, fill=fill)
+        else:
+            draw.rectangle([x1, y1, x2, y2], fill=fill)
+
+
 def apply_shaped_masks(
         image: Image.Image,
         rects: List[Rect],
@@ -77,17 +97,7 @@ def apply_shaped_masks(
     if mode == "solid":
         out = image.copy()
         draw = ImageDraw.Draw(out)
-        for rect in rects:
-            x1, y1, x2, y2 = normalize_shape_rect(*rect, shape=shape)
-            if x2 <= x1 or y2 <= y1:
-                continue
-            if shape in ("ellipse", "circle"):
-                draw.ellipse([x1, y1, x2, y2], fill=color_hex)
-            elif shape == "round_rect":
-                radius = max(4, min(28, min(x2 - x1, y2 - y1) // 4))
-                draw.rounded_rectangle([x1, y1, x2, y2], radius=radius, fill=color_hex)
-            else:
-                draw.rectangle([x1, y1, x2, y2], fill=color_hex)
+        _draw_normalized_shapes(draw, rects, shape=shape, fill=color_hex)
         return out
 
     try:
@@ -103,15 +113,7 @@ def apply_shaped_masks(
 
     mask = Image.new("L", image.size, 0)
     mdraw = ImageDraw.Draw(mask)
-    for rect in rects:
-        x1, y1, x2, y2 = normalize_shape_rect(*rect, shape=shape)
-        if x2 <= x1 or y2 <= y1:
-            continue
-        if shape in ("ellipse", "circle"):
-            mdraw.ellipse([x1, y1, x2, y2], fill=255)
-        elif shape == "round_rect":
-            radius = max(4, min(28, min(x2 - x1, y2 - y1) // 4))
-            mdraw.rounded_rectangle([x1, y1, x2, y2], radius=radius, fill=255)
+    _draw_normalized_shapes(mdraw, rects, shape=shape, fill=255)
 
     return Image.composite(full_masked, image, mask)
 
@@ -173,10 +175,14 @@ def text_padding(font_size: int) -> int:
     return max(8, int(round(font_size * 0.45)))
 
 
-def wrap_text_lines(text: str, font: FontType, max_inner_w: float) -> List[str]:
+def _wrap_text_lines_with_probe(
+        text: str,
+        font: FontType,
+        max_inner_w: float,
+        probe: ImageDraw.ImageDraw,
+) -> List[str]:
     if max_inner_w <= 8 or not text:
         return [text]
-    probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
     lines: List[str] = []
     for para in text.split("\n"):
         if not para:
@@ -196,6 +202,11 @@ def wrap_text_lines(text: str, font: FontType, max_inner_w: float) -> List[str]:
     return lines if lines else [text]
 
 
+def wrap_text_lines(text: str, font: FontType, max_inner_w: float) -> List[str]:
+    probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+    return _wrap_text_lines_with_probe(text, font=font, max_inner_w=max_inner_w, probe=probe)
+
+
 def compute_text_box_and_pos(
         x: float,
         y: float,
@@ -210,7 +221,7 @@ def compute_text_box_and_pos(
     probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
 
     if custom_w is not None and custom_w > pad * 2 + 8:
-        lines = wrap_text_lines(text, font=font, max_inner_w=custom_w - pad * 2)
+        lines = _wrap_text_lines_with_probe(text, font=font, max_inner_w=custom_w - pad * 2, probe=probe)
     else:
         lines = text.split("\n") if "\n" in text else [text]
 

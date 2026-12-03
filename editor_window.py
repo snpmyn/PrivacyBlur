@@ -1308,7 +1308,7 @@ class PrivacyEditorWindow:
                         self.resize_pushed_undo = True
                     b.x1, b.y1, b.x2, b.y2 = nx1, ny1, nx2, ny2
                     self._geom_dirty_during_drag = True
-                    self._redraw_overlays_only()
+                    self._render(force_image=True)
             return
 
         if self.resizing_text_idx is not None and self.resizing_text_corner is not None and self.resizing_text_anchor_orig is not None:
@@ -1364,7 +1364,7 @@ class PrivacyEditorWindow:
                     b.x1, b.y1, b.x2, b.y2 = nx1, ny1, nx1 + w, ny1 + h
                     self.move_last_orig = (ox, oy)
                     self._geom_dirty_during_drag = True
-                    self._redraw_overlays_only()
+                    self._render(force_image=True)
             return
 
         if self.moving_arrow_idx is not None and self.move_last_orig is not None:
@@ -1568,12 +1568,16 @@ class PrivacyEditorWindow:
         )
 
     def _get_display_image(self, force_image: bool = False) -> Tuple[Image.Image, bool]:
+        active_box_idx = (
+            self.resizing_box_idx if self.resizing_box_idx is not None else self.moving_box_idx
+        )
         cache_key = (
             self.mask_shape,
             self.mode_var.get(),
             self.mask_color_var.get(),
             tuple(self.rects),
             tuple(b.as_key() for b in self.boxes),
+            active_box_idx,
             tuple(t.as_key() for t in self.texts),
             tuple(a.as_key() for a in self.arrows),
             self.disp_w,
