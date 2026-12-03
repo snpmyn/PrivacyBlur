@@ -1818,14 +1818,13 @@ class PrivacyEditorWindow:
                 self._render(force_image=True)
             return
 
-        # 打码工具初次框选：先放入 pending_rects 做半透明预览，确认后再变成正式打码
+        # 手动框选打码：直接写入已确认打码区域，无需确认
         left, top, right, bottom = normalize_shape_rect(ox1, oy1, ox2, oy2, self.mask_shape)
         if right - left >= 5 and bottom - top >= 5:
             self._push_undo()
-            self.pending_rects.append((left, top, right, bottom))
+            self.rects.append((left, top, right, bottom))
             self._clear_selection()
-            self.selected_pending_idx = len(self.pending_rects) - 1
-            self._sync_pending_ui()
+            self.selected_idx = len(self.rects) - 1
             self._render(force_image=True)
 
     def _get_processed_original(self) -> Image.Image:
