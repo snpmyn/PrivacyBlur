@@ -10,7 +10,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from PIL import Image, ImageTk, UnidentifiedImageError
+from PIL import Image, ImageDraw, ImageFont, ImageTk, UnidentifiedImageError
 
 from core.canvas_renderer import (
     ArrowAnnotation,
@@ -143,11 +143,84 @@ def _get_text_bounds_orig(item: TextAnnotation) -> Tuple[int, int, int, int]:
     return int(round(bx1)), int(round(by1)), int(round(bx2)), int(round(by2))
 
 
+def _load_sample_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    for font_name in ("msyh.ttc", "simhei.ttf", "arial.ttf"):
+        try:
+            return ImageFont.truetype(font_name, size=size)
+        except OSError:
+            continue
+    return ImageFont.load_default()
+
+
+def _create_opaque_sample_image(width: int = 960, height: int = 580) -> Image.Image:
+    """生成不透明的示例样张底图，便于未载入真实图片时直接试用各项标注。"""
+    w = max(480, width)
+    h = max(320, height)
+    img = Image.new("RGB", (w, h), "#1E293B")
+    draw = ImageDraw.Draw(img)
+
+    step = 32
+    for gx in range(0, w, step):
+        draw.line([(gx, 0), (gx, h)], fill="#263349", width=1)
+    for gy in range(0, h, step):
+        draw.line([(0, gy), (w, gy)], fill="#263349", width=1)
+
+    pad_x = max(48, w // 10)
+    pad_y = max(44, h // 10)
+    card_x1, card_y1 = pad_x, pad_y
+    card_x2, card_y2 = w - pad_x, h - pad_y
+    draw.rounded_rectangle([card_x1, card_y1, card_x2, card_y2], radius=14, fill="#F8FAFC", outline="#CBD5E1", width=2)
+
+    bar_h = 42
+    draw.rounded_rectangle(
+        [card_x1, card_y1, card_x2, card_y1 + bar_h],
+        radius=14,
+        fill="#E2E8F0",
+        outline="#CBD5E1",
+        width=2,
+    )
+    draw.rectangle([card_x1, card_y1 + bar_h - 14, card_x2, card_y1 + bar_h], fill="#E2E8F0")
+
+    for idx, dot_color in enumerate(("#EF4444", "#F59E0B", "#10B981")):
+        dx = card_x1 + 18 + idx * 20
+        dy = card_y1 + bar_h // 2
+        draw.ellipse([dx - 5, dy - 5, dx + 5, dy + 5], fill=dot_color)
+
+    body_x1 = card_x1 + 28
+    body_y1 = card_y1 + bar_h + 24
+    title_font = _load_sample_font(20)
+    body_font = _load_sample_font(14)
+
+    draw.text((body_x1, body_y1), "示例样张（未载入真实图片）", fill="#0F172A", font=title_font)
+    draw.text(
+        (body_x1, body_y1 + 32),
+        "可直接试用打码、选框、文本、箭头；点击上方「截图」或「选择」替换真实图片",
+        fill="#475569",
+        font=body_font,
+    )
+
+    sample_blocks = [
+        (body_x1, body_y1 + 78, body_x1 + 240, body_y1 + 114, "#DBEAFE", "#3B82F6", "示例字段 A：138-0000-0000"),
+        (body_x1 + 268, body_y1 + 78, body_x1 + 520, body_y1 + 114, "#FEF3C7", "#D97706",
+         "示例字段 B：demo@example.com"),
+        (body_x1, body_y1 + 134, body_x1 + 520, body_y1 + 236, "#F1F5F9", "#94A3B8",
+         "示例内容区域（可拖拽框选测试马赛克 / 模糊 / 纯色块）"),
+    ]
+    for bx1, by1, bx2, by2, fill_hex, border_hex, label in sample_blocks:
+        if bx2 > card_x2 - 24:
+            bx2 = card_x2 - 24
+        if bx2 - bx1 > 60 and by2 - by1 > 20:
+            draw.rounded_rectangle([bx1, by1, bx2, by2], radius=8, fill=fill_hex, outline=border_hex, width=2)
+            draw.text((bx1 + 12, by1 + 9), label, fill="#1E293B", font=body_font)
+
+    return img
+
+
 class PrivacyEditorWindow:
     CLOSE_BTN_MAX = 16
-    CLOSE_BTN_MIN = 11
-    CLOSE_RIGHT_PAD = 8
-    CLOSE_V_PAD = 5
+    CLOSE_BTN_MIN = 8
+    CLOSE_RIGHT_PAD = 2
+    CLOSE_V_PAD = 2
     TOOLBAR_OUTER_PAD = 11
     TOOLBAR_CORNER_RADIUS = 12
     _OCR_SPINNER_FRAMES = (
@@ -160,7 +233,7 @@ class PrivacyEditorWindow:
     def __init__(
             self,
             root: tk.Tk,
-            source_image: Image.Image,
+            source_image: Optional[Image.Image],
             detector: Optional[PrivacyDetector] = None,
             theme: EditorTheme = DEFAULT_THEME,
             has_image: bool = True,
@@ -170,8 +243,12 @@ class PrivacyEditorWindow:
         self.root.title("隐私打码工具 · 本地离线处理")
         self.root.configure(bg=self.theme.bg_app)
 
-        self.original_image = source_image.convert("RGB")
-        self.has_image: bool = bool(has_image)
+        real_image = bool(has_image) and source_image is not None
+        self.has_image: bool = real_image
+        if source_image is not None and real_image:
+            self.original_image = source_image.convert("RGB")
+        else:
+            self.original_image = _create_opaque_sample_image()
         self.detector = detector
 
         prefs = _load_prefs()
@@ -258,13 +335,16 @@ class PrivacyEditorWindow:
         if self.has_image and self.auto_ocr_enabled:
             self._start_ocr_detection()
 
+    def _has_any_annotation(self) -> bool:
+        return bool(self.rects or self.pending_rects or self.boxes or self.texts or self.arrows)
+
     def _sync_image_availability_state(self) -> None:
         if self._is_closed:
             return
-        enabled = self.has_image and not self._ocr_running
-        self.ocr_btn.set_disabled(not enabled)
-        self.copy_btn.set_disabled(not enabled)
-        self.confirm_cover_btn.set_disabled(not (enabled and bool(self.pending_rects)))
+        not_running = not self._ocr_running
+        self.ocr_btn.set_disabled(not not_running)
+        self.copy_btn.set_disabled(not not_running)
+        self.confirm_cover_btn.set_disabled(not (not_running and bool(self.pending_rects)))
 
     def _sync_pending_ui(self) -> None:
         if self._is_closed:
@@ -736,7 +816,7 @@ class PrivacyEditorWindow:
         self._render(force_image=True)
 
     def _on_enter_shortcut(self, _event: Any = None) -> None:
-        if not self._ocr_running and self.has_image:
+        if not self._ocr_running:
             if self.pending_rects:
                 self._confirm_pending_rects()
             else:
@@ -830,11 +910,11 @@ class PrivacyEditorWindow:
                 pass
 
     def _on_manual_ocr_click(self) -> None:
-        if self.has_image and not self._ocr_running:
+        if not self._ocr_running:
             self._start_ocr_detection()
 
     def _start_ocr_detection(self) -> None:
-        if self._is_closed or self._ocr_running or not self.has_image:
+        if self._is_closed or self._ocr_running:
             return
         if self.detector is None:
             self.detector = PrivacyDetector()
@@ -1030,16 +1110,7 @@ class PrivacyEditorWindow:
         self._render(force_image=True)
 
     def _clear_all(self) -> None:
-        if (
-                self._ocr_running
-                or (
-                not self.rects
-                and not self.pending_rects
-                and not self.boxes
-                and not self.texts
-                and not self.arrows
-        )
-        ):
+        if self._ocr_running or not self._has_any_annotation():
             return
         self._push_undo()
         self.rects = []
@@ -1203,7 +1274,7 @@ class PrivacyEditorWindow:
         cy = (dy1 + dy2) // 2
         by1 = cy - btn_size // 2
         by2 = by1 + btn_size
-        if bx1 <= dx1 + 4 or by1 < dy1 + self.CLOSE_V_PAD or by2 > dy2 - self.CLOSE_V_PAD:
+        if bx1 < dx1 or by1 < dy1 + self.CLOSE_V_PAD or by2 > dy2 - self.CLOSE_V_PAD:
             return None
         return bx1, by1, bx2, by2
 
@@ -1240,14 +1311,19 @@ class PrivacyEditorWindow:
 
     def _get_pending_close_button_bounds(self, dx1: int, dy1: int, dx2: int, dy2: int) -> Optional[
         Tuple[int, int, int, int]]:
-        btn_size = min(self.CLOSE_BTN_MAX, (dy2 - dy1) - 4, (dx2 - dx1) - 4)
+        btn_size = min(
+            self.CLOSE_BTN_MAX,
+            (dy2 - dy1) - self.CLOSE_V_PAD * 2,
+            (dx2 - dx1) - self.CLOSE_RIGHT_PAD * 2,
+        )
         if btn_size < self.CLOSE_BTN_MIN:
             return None
-        bx2 = dx2 - 2
+        bx2 = dx2 - self.CLOSE_RIGHT_PAD
         bx1 = bx2 - btn_size
-        by1 = dy1 + 2
+        cy = (dy1 + dy2) // 2
+        by1 = cy - btn_size // 2
         by2 = by1 + btn_size
-        if bx1 < dx1 or by2 > dy2:
+        if bx1 < dx1 or by1 < dy1 + self.CLOSE_V_PAD or by2 > dy2 - self.CLOSE_V_PAD:
             return None
         return bx1, by1, bx2, by2
 
@@ -1828,26 +1904,7 @@ class PrivacyEditorWindow:
             )
 
     def _draw_empty_canvas_hint(self) -> None:
-        if self.has_image:
-            return
-        cx = max(120, self.disp_w // 2)
-        cy = max(80, self.disp_h // 2)
-        self.canvas.create_text(
-            cx,
-            cy - 14,
-            text="当前未载入图片",
-            fill="#F8FAFC",
-            font=("Microsoft YaHei", 15, "bold"),
-            tags="mask_overlay",
-        )
-        self.canvas.create_text(
-            cx,
-            cy + 16,
-            text="点击上方「截图」框选屏幕，或点击「选择」打开本地图片",
-            fill="#94A3B8",
-            font=("Microsoft YaHei", 11),
-            tags="mask_overlay",
-        )
+        return
 
     def _draw_pending_overlay_item(self, idx: int, rect: Rect) -> None:
         pdx1, pdy1, pdx2, pdy2 = self._get_disp_rect_bounds(rect)
@@ -1918,7 +1975,7 @@ class PrivacyEditorWindow:
         self._redraw_overlays_only()
 
     def _copy_and_close(self) -> None:
-        if self._ocr_running or not self.has_image:
+        if self._ocr_running:
             return
         if self.pending_rects:
             confirm = messagebox.askyesno(
@@ -1937,5 +1994,8 @@ class PrivacyEditorWindow:
         if not ok:
             messagebox.showerror("复制失败", "无法生成有效的剪贴板图像数据。")
             return
-        messagebox.showinfo("已完成", "打码后的图片已复制到剪贴板，去聊天框按 Ctrl+V 即可发送。")
+        tip = "打码后的图片已复制到剪贴板，去聊天框按 Ctrl+V 即可发送。"
+        if not self.has_image:
+            tip = "当前为示例样张，已复制到剪贴板，去聊天框按 Ctrl+V 即可发送。"
+        messagebox.showinfo("已完成", tip)
         self.root.destroy()

@@ -2,7 +2,6 @@ import re
 from typing import Dict, List, Tuple
 
 import numpy as np
-from PIL import Image
 from rapidocr_onnxruntime import RapidOCR
 
 # 矩形坐标类型: (x1, y1, x2, y2, 标签)
@@ -31,7 +30,7 @@ def _passes_luhn(digits: str) -> bool:
 
 
 class PrivacyDetector:
-    def __init__(self, expand_px: int = 3) -> None:
+    def __init__(self, expand_px: int = 0) -> None:
         self.ocr = RapidOCR()
         self.expand_px = expand_px
 
@@ -133,14 +132,17 @@ class PrivacyDetector:
         return False
 
     def _to_expanded_box(
-            self, points: Points, width: int, height: int
+            self, points: Points, width: int, height: int, text: str = ""
     ) -> Tuple[int, int, int, int]:
-        xs = [int(p[0]) for p in points]
-        ys = [int(p[1]) for p in points]
-        x1 = max(0, min(xs) - self.expand_px)
-        y1 = max(0, min(ys) - self.expand_px)
-        x2 = min(width, max(xs) + self.expand_px)
-        y2 = min(height, max(ys) + self.expand_px)
+        del text
+        xs = [float(p[0]) for p in points]
+        ys = [float(p[1]) for p in points]
+        pad = int(round(float(max(0, self.expand_px))))
+
+        x1 = max(0, int(round(min(xs))) - pad)
+        y1 = max(0, int(round(min(ys))) - pad)
+        x2 = min(width, int(round(max(xs))) + pad)
+        y2 = min(height, int(round(max(ys))) + pad)
         return x1, y1, x2, y2
 
     @staticmethod
@@ -162,7 +164,7 @@ class PrivacyDetector:
         gap = y_top_b - y_bottom_a
         return -h_a * 0.3 <= gap <= h_a * 1.5
 
-    def detect(self, image: Image.Image) -> List[BoxInfo]:
+    def detect(self, image) -> List[BoxInfo]:
         """识别图片中的隐私区域，返回 [(x1, y1, x2, y2, label), ...]"""
         img_np = np.array(image.convert("RGB"))
         result, _ = self.ocr(img_np)
@@ -179,7 +181,7 @@ class PrivacyDetector:
             parsed.append((points, text))
             label = self._is_sensitive(text)
             if label:
-                x1, y1, x2, y2 = self._to_expanded_box(points, image.width, image.height)
+                x1, y1, x2, y2 = self._to_expanded_box(points, image.width, image.height, text=text)
                 box_info: BoxInfo = (x1, y1, x2, y2, label)
                 if box_info not in boxes:
                     boxes.append(box_info)
@@ -196,7 +198,7 @@ class PrivacyDetector:
                 if label:
                     for pts, txt in ((pts_a, txt_a), (pts_b, txt_b)):
                         if self._line_matches_label_or_feature(txt, label):
-                            x1, y1, x2, y2 = self._to_expanded_box(pts, image.width, image.height)
+                            x1, y1, x2, y2 = self._to_expanded_box(pts, image.width, image.height, text=txt)
                             candidate: BoxInfo = (x1, y1, x2, y2, label)
                             if candidate not in boxes:
                                 boxes.append(candidate)
