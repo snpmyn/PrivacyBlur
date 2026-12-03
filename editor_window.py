@@ -22,6 +22,7 @@ from core.canvas_renderer import (
     draw_arrows_on_image,
     draw_boxes_on_image,
     draw_text_annotations_on_image,
+    draw_translucent_rects_on_image,
     normalize_shape_rect,
     render_composite_image,
 )
@@ -39,7 +40,7 @@ from ui.widgets import (
 
 CornerName = str  # "nw" | "ne" | "se" | "sw"
 EdgeName = str  # "n" | "s" | "w" | "e"
-UndoSnapshot = Tuple[List[Rect], List[BoxAnnotation], List[TextAnnotation], List[ArrowAnnotation]]
+UndoSnapshot = Tuple[List[Rect], List[BoxAnnotation], List[TextAnnotation], List[ArrowAnnotation], List[Rect]]
 
 logger = logging.getLogger(__name__)
 
@@ -187,18 +188,22 @@ class PrivacyEditorWindow:
         self._rendered_img_cache_key: Optional[Tuple[Any, ...]] = None
         self._cached_display_pil: Optional[Image.Image] = None
 
+        # rects: 已确认正式打码的区域；pending_rects: 初次覆盖/识别的半透明待确认区域
         self.rects: List[Rect] = []
+        self.pending_rects: List[Rect] = []
         self.boxes: List[BoxAnnotation] = []
         self.texts: List[TextAnnotation] = []
         self.arrows: List[ArrowAnnotation] = []
         self.undo_stack: List[UndoSnapshot] = []
         self.selected_idx: Optional[int] = None
+        self.selected_pending_idx: Optional[int] = None
         self.selected_box_idx: Optional[int] = None
         self.selected_text_idx: Optional[int] = None
         self.selected_arrow_idx: Optional[int] = None
 
         self.drag_start: Optional[Tuple[int, int]] = None
         self.moving_rect_idx: Optional[int] = None
+        self.moving_pending_idx: Optional[int] = None
         self.moving_box_idx: Optional[int] = None
         self.moving_text_idx: Optional[int] = None
         self.moving_arrow_idx: Optional[int] = None
@@ -220,6 +225,8 @@ class PrivacyEditorWindow:
 
         self.pressed_close_idx: Optional[int] = None
         self.hover_close_idx: Optional[int] = None
+        self.pressed_pending_close_idx: Optional[int] = None
+        self.hover_pending_close_idx: Optional[int] = None
         self.temp_shape_id: Optional[int] = None
         self.temp_shape_kind: Optional[str] = None
         self.temp_box_id: Optional[int] = None
@@ -243,6 +250,7 @@ class PrivacyEditorWindow:
         self._bind_shortcuts()
         self._sync_status_badges()
         self._sync_tool_buttons()
+        self._sync_pending_ui()
         self._sync_image_availability_state()
         self._recompute_display_geometry(avail_w=1120, avail_h=700)
         self._render(force_image=True)
@@ -256,6 +264,19 @@ class PrivacyEditorWindow:
         enabled = self.has_image and not self._ocr_running
         self.ocr_btn.set_disabled(not enabled)
         self.copy_btn.set_disabled(not enabled)
+        self.confirm_cover_btn.set_disabled(not (enabled and bool(self.pending_rects)))
+
+    def _sync_pending_ui(self) -> None:
+        if self._is_closed:
+            return
+        count = len(self.pending_rects)
+        if count > 0:
+            self.confirm_cover_btn.set_text(f"确认覆盖 ({count})")
+            if not self.confirm_cover_btn.winfo_manager():
+                self.confirm_cover_btn.pack(side=tk.LEFT, padx=2, after=self.ocr_btn)
+        elif self.confirm_cover_btn.winfo_manager():
+            self.confirm_cover_btn.pack_forget()
+        self._sync_image_availability_state()
 
     def _on_root_destroy(self, event: Any = None) -> None:
         if event is not None and event.widget is not self.root:
@@ -447,6 +468,12 @@ class PrivacyEditorWindow:
         )
         self.ocr_btn.pack(side=tk.LEFT, padx=2)
 
+        self.confirm_cover_btn = self._make_button(
+            toolbar, "copy", "确认覆盖", self._confirm_pending_rects,
+            width=104, height=32, radius=16, border_width=2, font_size=12, bold=True,
+        )
+        self._locked_buttons.append(self.confirm_cover_btn)
+
         ToolbarDivider(toolbar, t.bg_card, height=32, color=t.divider_rgba).pack(side=tk.LEFT, padx=2)
 
         self.capture_btn = self._make_button(
@@ -514,12 +541,14 @@ class PrivacyEditorWindow:
 
     def _clear_selection(self) -> None:
         self.selected_idx = None
+        self.selected_pending_idx = None
         self.selected_box_idx = None
         self.selected_text_idx = None
         self.selected_arrow_idx = None
 
     def _clear_moving_state(self) -> None:
         self.moving_rect_idx = None
+        self.moving_pending_idx = None
         self.moving_box_idx = None
         self.moving_text_idx = None
         self.moving_arrow_idx = None
@@ -626,7 +655,13 @@ class PrivacyEditorWindow:
         self._sync_status_badges()
         self._render(force_image=True)
 
-        if self.has_image and self.auto_ocr_enabled and not prev_auto_ocr and not self.rects:
+        if (
+                self.has_image
+                and self.auto_ocr_enabled
+                and not prev_auto_ocr
+                and not self.rects
+                and not self.pending_rects
+        ):
             self._start_ocr_detection()
 
     def _sync_status_badges(self) -> None:
@@ -681,6 +716,13 @@ class PrivacyEditorWindow:
             self.selected_box_idx = None
             self._render(force_image=True)
             return
+        if self.selected_pending_idx is not None and 0 <= self.selected_pending_idx < len(self.pending_rects):
+            self._push_undo()
+            self.pending_rects.pop(self.selected_pending_idx)
+            self.selected_pending_idx = None
+            self._sync_pending_ui()
+            self._render(force_image=True)
+            return
         if not self.rects:
             return
         idx = (
@@ -695,7 +737,10 @@ class PrivacyEditorWindow:
 
     def _on_enter_shortcut(self, _event: Any = None) -> None:
         if not self._ocr_running and self.has_image:
-            self._copy_and_close()
+            if self.pending_rects:
+                self._confirm_pending_rects()
+            else:
+                self._copy_and_close()
 
     def _on_escape_shortcut(self, _event: Any = None) -> None:
         if self.drag_start is not None:
@@ -703,6 +748,7 @@ class PrivacyEditorWindow:
             self._clear_temp_shapes()
         if (
                 self.moving_rect_idx is not None
+                or self.moving_pending_idx is not None
                 or self.moving_box_idx is not None
                 or self.moving_text_idx is not None
                 or self.moving_arrow_idx is not None
@@ -715,9 +761,18 @@ class PrivacyEditorWindow:
             self._clear_resizing_state()
             self._geom_dirty_during_drag = False
             if was_pushed and self.undo_stack:
-                self.rects, self.boxes, self.texts, self.arrows = self.undo_stack.pop()
+                self.rects, self.boxes, self.texts, self.arrows, self.pending_rects = self.undo_stack.pop()
+                self._sync_pending_ui()
                 self._render(force_image=True)
                 return
+        if self.pending_rects and self.selected_pending_idx is None:
+            self._push_undo()
+            self.pending_rects = []
+            self.hover_pending_close_idx = None
+            self.pressed_pending_close_idx = None
+            self._sync_pending_ui()
+            self._render(force_image=True)
+            return
         self._clear_selection()
         self._render(force_image=False)
 
@@ -733,6 +788,8 @@ class PrivacyEditorWindow:
             self._geom_dirty_during_drag = False
             self.pressed_close_idx = None
             self.hover_close_idx = None
+            self.pressed_pending_close_idx = None
+            self.hover_pending_close_idx = None
             self._clear_temp_shapes()
             self.canvas.configure(cursor="watch")
         else:
@@ -798,6 +855,7 @@ class PrivacyEditorWindow:
 
         self.original_image = image.convert("RGB")
         self.rects = []
+        self.pending_rects = []
         self.boxes = []
         self.texts = []
         self.arrows = []
@@ -809,7 +867,10 @@ class PrivacyEditorWindow:
         self._geom_dirty_during_drag = False
         self.pressed_close_idx = None
         self.hover_close_idx = None
+        self.pressed_pending_close_idx = None
+        self.hover_pending_close_idx = None
         self._clear_temp_shapes()
+        self._sync_pending_ui()
 
         avail_w = max(200,
                       self.canvas_wrap.winfo_width() - self.TOOLBAR_OUTER_PAD * 2) if self.canvas_wrap.winfo_width() > 1 else 1120
@@ -910,15 +971,41 @@ class PrivacyEditorWindow:
         self._set_ocr_lock_state(False)
         if detected_rects:
             self._push_undo()
-            merged = list(self.rects)
-            existing_set = set(merged)
+            merged = list(self.pending_rects)
+            existing_set = set(self.rects) | set(merged)
+            added = False
             for r in detected_rects:
                 if r not in existing_set:
                     merged.append(r)
                     existing_set.add(r)
-            self.rects = merged
-            self._clear_selection()
+                    added = True
+            if added:
+                self.pending_rects = merged
+                self.hover_pending_close_idx = None
+                self.pressed_pending_close_idx = None
+                self._sync_pending_ui()
+            elif self.undo_stack:
+                self.undo_stack.pop()
+        self._render(force_image=True)
+
+    def _confirm_pending_rects(self) -> None:
+        if self._ocr_running or not self.pending_rects:
+            return
+        self._push_undo()
+        merged = list(self.rects)
+        existing_set = set(merged)
+        for r in self.pending_rects:
+            if r not in existing_set:
+                merged.append(r)
+                existing_set.add(r)
+        self.rects = merged
+        self.pending_rects = []
+        self.hover_pending_close_idx = None
+        self.pressed_pending_close_idx = None
+        self._clear_selection()
+        if self.rects:
             self.selected_idx = len(self.rects) - 1
+        self._sync_pending_ui()
         self._render(force_image=True)
 
     def _push_undo(self) -> None:
@@ -928,25 +1015,42 @@ class PrivacyEditorWindow:
                 [BoxAnnotation(b.x1, b.y1, b.x2, b.y2, b.color, b.width) for b in self.boxes],
                 [TextAnnotation(t.x, t.y, t.text, t.color, t.font_size, t.custom_w, t.custom_h) for t in self.texts],
                 [ArrowAnnotation(a.x1, a.y1, a.x2, a.y2, a.color, a.width) for a in self.arrows],
+                list(self.pending_rects),
             )
         )
 
     def _undo(self) -> None:
         if self._ocr_running or not self.undo_stack:
             return
-        self.rects, self.boxes, self.texts, self.arrows = self.undo_stack.pop()
+        self.rects, self.boxes, self.texts, self.arrows, self.pending_rects = self.undo_stack.pop()
+        self.hover_pending_close_idx = None
+        self.pressed_pending_close_idx = None
         self._clear_selection()
+        self._sync_pending_ui()
         self._render(force_image=True)
 
     def _clear_all(self) -> None:
-        if self._ocr_running or (not self.rects and not self.boxes and not self.texts and not self.arrows):
+        if (
+                self._ocr_running
+                or (
+                not self.rects
+                and not self.pending_rects
+                and not self.boxes
+                and not self.texts
+                and not self.arrows
+        )
+        ):
             return
         self._push_undo()
         self.rects = []
+        self.pending_rects = []
         self.boxes = []
         self.texts = []
         self.arrows = []
+        self.hover_pending_close_idx = None
+        self.pressed_pending_close_idx = None
         self._clear_selection()
+        self._sync_pending_ui()
         self._render(force_image=True)
 
     def _to_orig_coords(self, cx: int, cy: int) -> Tuple[int, int]:
@@ -1110,6 +1214,40 @@ class PrivacyEditorWindow:
                 return idx
         return -1
 
+    def _get_pending_close_button_bounds(self, dx1: int, dy1: int, dx2: int, dy2: int) -> Optional[
+        Tuple[int, int, int, int]]:
+        btn_size = min(self.CLOSE_BTN_MAX, (dy2 - dy1) - 4, (dx2 - dx1) - 4)
+        if btn_size < self.CLOSE_BTN_MIN:
+            return None
+        bx2 = dx2 - 2
+        bx1 = bx2 - btn_size
+        by1 = dy1 + 2
+        by2 = by1 + btn_size
+        if bx1 < dx1 or by2 > dy2:
+            return None
+        return bx1, by1, bx2, by2
+
+    def _find_clicked_pending_close_button_index(self, cx: int, cy: int) -> int:
+        for idx in range(len(self.pending_rects) - 1, -1, -1):
+            btn_bounds = self._get_pending_close_button_bounds(*self._get_disp_rect_bounds(self.pending_rects[idx]))
+            if btn_bounds and btn_bounds[0] <= cx <= btn_bounds[2] and btn_bounds[1] <= cy <= btn_bounds[3]:
+                return idx
+        return -1
+
+    def _find_clicked_pending_rect_index(self, ox: int, oy: int) -> int:
+        for idx in range(len(self.pending_rects) - 1, -1, -1):
+            x1, y1, x2, y2 = self.pending_rects[idx]
+            left, right = sorted((x1, x2))
+            top, bottom = sorted((y1, y2))
+            if self.mask_shape in ("ellipse", "circle"):
+                cx, cy = (left + right) / 2.0, (top + bottom) / 2.0
+                rx, ry = max(1.0, (right - left) / 2.0), max(1.0, (bottom - top) / 2.0)
+                if ((ox - cx) / rx) ** 2 + ((oy - cy) / ry) ** 2 <= 1.0:
+                    return idx
+            elif left <= ox <= right and top <= oy <= bottom:
+                return idx
+        return -1
+
     def _find_clicked_rect_index(self, ox: int, oy: int) -> int:
         for idx in range(len(self.rects) - 1, -1, -1):
             x1, y1, x2, y2 = self.rects[idx]
@@ -1150,18 +1288,25 @@ class PrivacyEditorWindow:
                 self._ocr_running
                 or self.drag_start is not None
                 or any(x is not None for x in (
-                self.moving_rect_idx, self.moving_box_idx, self.moving_text_idx, self.moving_arrow_idx,
+                self.moving_rect_idx, self.moving_pending_idx, self.moving_box_idx, self.moving_text_idx,
+                self.moving_arrow_idx,
                 self.resizing_box_idx, self.resizing_text_idx, self.resizing_text_edge_idx
         ))
                 or event is None
         ):
             return
+        pending_close_idx = self._find_clicked_pending_close_button_index(event.x, event.y)
+        new_pending_hover = pending_close_idx if pending_close_idx != -1 else None
+
         close_idx = self._find_clicked_close_button_index(event.x, event.y)
         new_hover = close_idx if close_idx != -1 else None
-        if new_hover != self.hover_close_idx:
+
+        if new_hover != self.hover_close_idx or new_pending_hover != self.hover_pending_close_idx:
             self.hover_close_idx = new_hover
+            self.hover_pending_close_idx = new_pending_hover
             self._redraw_overlays_only()
-        if close_idx != -1:
+
+        if pending_close_idx != -1 or close_idx != -1:
             self.canvas.configure(cursor="hand2")
             return
 
@@ -1184,8 +1329,12 @@ class PrivacyEditorWindow:
                 return
 
         ox, oy = self._to_orig_coords(event.x, event.y)
-        if any(fn(ox, oy) != -1 for fn in
-               (self._find_clicked_text_index, self._find_clicked_arrow_index, self._find_clicked_box_index)):
+        if any(fn(ox, oy) != -1 for fn in (
+                self._find_clicked_text_index,
+                self._find_clicked_arrow_index,
+                self._find_clicked_box_index,
+                self._find_clicked_pending_rect_index,
+        )):
             self.canvas.configure(cursor="fleur")
             return
         hit = self._find_clicked_rect_index(ox, oy)
@@ -1194,6 +1343,16 @@ class PrivacyEditorWindow:
     def _on_mouse_down(self, event: Any = None) -> None:
         if self._ocr_running or event is None:
             return
+
+        pending_close_idx = self._find_clicked_pending_close_button_index(event.x, event.y)
+        if pending_close_idx != -1:
+            self.pressed_pending_close_idx = pending_close_idx
+            self.pressed_close_idx = None
+            self.drag_start = None
+            self._clear_moving_state()
+            self._clear_resizing_state()
+            return
+        self.pressed_pending_close_idx = None
 
         close_idx = self._find_clicked_close_button_index(event.x, event.y)
         if close_idx != -1:
@@ -1257,6 +1416,7 @@ class PrivacyEditorWindow:
                 (self._find_clicked_text_index, "selected_text_idx", "moving_text_idx"),
                 (self._find_clicked_arrow_index, "selected_arrow_idx", "moving_arrow_idx"),
                 (self._find_clicked_box_index, "selected_box_idx", "moving_box_idx"),
+                (self._find_clicked_pending_rect_index, "selected_pending_idx", "moving_pending_idx"),
                 (self._find_clicked_rect_index, "selected_idx", "moving_rect_idx"),
         ):
             idx = finder(ox, oy)
@@ -1286,7 +1446,12 @@ class PrivacyEditorWindow:
         self._clear_temp_shapes()
 
     def _on_mouse_drag(self, event: Any = None) -> None:
-        if self._ocr_running or self.pressed_close_idx is not None or event is None:
+        if (
+                self._ocr_running
+                or self.pressed_close_idx is not None
+                or self.pressed_pending_close_idx is not None
+                or event is None
+        ):
             return
 
         if self.resizing_box_idx is not None and self.resizing_box_corner is not None and self.resizing_box_anchor_orig is not None:
@@ -1407,6 +1572,25 @@ class PrivacyEditorWindow:
                     self._render(force_image=True)
             return
 
+        if self.moving_pending_idx is not None and self.move_last_orig is not None:
+            idx = self.moving_pending_idx
+            if 0 <= idx < len(self.pending_rects):
+                ox, oy = self._to_orig_coords(event.x, event.y)
+                dx, dy = ox - self.move_last_orig[0], oy - self.move_last_orig[1]
+                if dx or dy:
+                    if not self.move_pushed_undo:
+                        self._push_undo()
+                        self.move_pushed_undo = True
+                    x1, y1, x2, y2 = self.pending_rects[idx]
+                    w, h = x2 - x1, y2 - y1
+                    nx1 = max(0, min(max(0, self.original_image.width - w), x1 + dx))
+                    ny1 = max(0, min(max(0, self.original_image.height - h), y1 + dy))
+                    self.pending_rects[idx] = (nx1, ny1, nx1 + w, ny1 + h)
+                    self.move_last_orig = (ox, oy)
+                    self._geom_dirty_during_drag = True
+                    self._render(force_image=True)
+            return
+
         if self.moving_rect_idx is not None and self.move_last_orig is not None:
             idx = self.moving_rect_idx
             if 0 <= idx < len(self.rects):
@@ -1484,6 +1668,22 @@ class PrivacyEditorWindow:
     def _on_mouse_up(self, event: Any = None) -> None:
         if self._ocr_running:
             return
+        if self.pressed_pending_close_idx is not None:
+            p_idx = self.pressed_pending_close_idx
+            self.pressed_pending_close_idx = None
+            self.hover_pending_close_idx = None
+            if event is not None and self._find_clicked_pending_close_button_index(event.x, event.y) == p_idx:
+                if 0 <= p_idx < len(self.pending_rects):
+                    self._push_undo()
+                    self.pending_rects.pop(p_idx)
+                    if self.selected_pending_idx == p_idx:
+                        self.selected_pending_idx = None
+                    elif self.selected_pending_idx is not None and self.selected_pending_idx > p_idx:
+                        self.selected_pending_idx -= 1
+                    self._sync_pending_ui()
+                    self._render(force_image=True)
+            return
+
         if self.pressed_close_idx is not None:
             close_idx = self.pressed_close_idx
             self.pressed_close_idx = None
@@ -1504,8 +1704,13 @@ class PrivacyEditorWindow:
                 self._render(force_image=True)
             return
 
-        if any(x is not None for x in
-               (self.moving_box_idx, self.moving_arrow_idx, self.moving_text_idx, self.moving_rect_idx)):
+        if any(x is not None for x in (
+                self.moving_box_idx,
+                self.moving_arrow_idx,
+                self.moving_text_idx,
+                self.moving_pending_idx,
+                self.moving_rect_idx,
+        )):
             dirty = self._geom_dirty_during_drag
             self._clear_moving_state()
             self._geom_dirty_during_drag = False
@@ -1548,12 +1753,14 @@ class PrivacyEditorWindow:
                 self._render(force_image=True)
             return
 
+        # 打码工具初次框选：先放入 pending_rects 做半透明预览，确认后再变成正式打码
         left, top, right, bottom = normalize_shape_rect(ox1, oy1, ox2, oy2, self.mask_shape)
         if right - left >= 5 and bottom - top >= 5:
             self._push_undo()
-            self.rects.append((left, top, right, bottom))
+            self.pending_rects.append((left, top, right, bottom))
             self._clear_selection()
-            self.selected_idx = len(self.rects) - 1
+            self.selected_pending_idx = len(self.pending_rects) - 1
+            self._sync_pending_ui()
             self._render(force_image=True)
 
     def _get_processed_original(self) -> Image.Image:
@@ -1578,6 +1785,7 @@ class PrivacyEditorWindow:
             self.mode_var.get(),
             self.mask_color_var.get(),
             tuple(self.rects),
+            tuple(self.pending_rects),
             tuple(b.as_key() for b in self.boxes),
             active_box_idx,
             tuple(t.as_key() for t in self.texts),
@@ -1598,7 +1806,13 @@ class PrivacyEditorWindow:
         )
         with_boxes = draw_boxes_on_image(masked, self.boxes, coord_scale=self.scale)
         with_arrows = draw_arrows_on_image(with_boxes, self.arrows, coord_scale=self.scale)
-        result = draw_text_annotations_on_image(with_arrows, self.texts, coord_scale=self.scale)
+        with_texts = draw_text_annotations_on_image(with_arrows, self.texts, coord_scale=self.scale)
+        result = draw_translucent_rects_on_image(
+            with_texts,
+            self.pending_rects,
+            shape=self.mask_shape,
+            coord_scale=self.scale,
+        )
         self._rendered_img_cache_key = cache_key
         self._cached_display_pil = result
         return result, True
@@ -1658,6 +1872,17 @@ class PrivacyEditorWindow:
                 self._draw_close_button(*btn_bounds, hover=(idx == self.hover_close_idx))
                 drawn_upper_btns.append(btn_bounds)
 
+        for idx in range(len(self.pending_rects) - 1, -1, -1):
+            pdx1, pdy1, pdx2, pdy2 = self._get_disp_rect_bounds(self.pending_rects[idx])
+            if idx == self.selected_pending_idx:
+                self.canvas.create_rectangle(
+                    pdx1, pdy1, pdx2, pdy2,
+                    outline="#FFFFFF", width=2, dash=(4, 2), tags="mask_overlay"
+                )
+            p_bounds = self._get_pending_close_button_bounds(pdx1, pdy1, pdx2, pdy2)
+            if p_bounds:
+                self._draw_close_button(*p_bounds, hover=(idx == self.hover_pending_close_idx))
+
         if self.selected_box_idx is not None and 0 <= self.selected_box_idx < len(self.boxes):
             dx1, dy1, dx2, dy2 = self._get_box_disp_bounds(self.boxes[self.selected_box_idx])
             self.canvas.create_rectangle(
@@ -1703,6 +1928,14 @@ class PrivacyEditorWindow:
     def _copy_and_close(self) -> None:
         if self._ocr_running or not self.has_image:
             return
+        if self.pending_rects:
+            confirm = messagebox.askyesno(
+                "仍有待确认的覆盖区域",
+                f"当前还有 {len(self.pending_rects)} 处半透明区域未确认覆盖，是否先全部转为正式打码再复制？",
+                parent=self.root,
+            )
+            if confirm:
+                self._confirm_pending_rects()
         final_img = self._get_processed_original()
         try:
             ok = set_image_to_clipboard(final_img)

@@ -118,6 +118,48 @@ def apply_shaped_masks(
     return Image.composite(full_masked, image, mask)
 
 
+def draw_translucent_rects_on_image(
+        image: Image.Image,
+        rects: List[Rect],
+        shape: str = "rect",
+        fill_rgba: Tuple[int, int, int, int] = (249, 115, 22, 76),
+        outline_hex: str = "#F97316",
+        coord_scale: float = 1.0,
+) -> Image.Image:
+    """在底图上绘制半透明待确认区域，透视背后内容以便剔除误框后再确认覆盖"""
+    if not rects:
+        return image
+    base_rgba = image.convert("RGBA")
+    overlay = Image.new("RGBA", base_rgba.size, (0, 0, 0, 0))
+    odraw = ImageDraw.Draw(overlay)
+
+    scaled_rects: List[Rect] = []
+    for x1, y1, x2, y2 in rects:
+        sx1 = int(round(min(x1, x2) * coord_scale))
+        sy1 = int(round(min(y1, y2) * coord_scale))
+        sx2 = int(round(max(x1, x2) * coord_scale))
+        sy2 = int(round(max(y1, y2) * coord_scale))
+        if sx2 > sx1 and sy2 > sy1:
+            scaled_rects.append((sx1, sy1, sx2, sy2))
+
+    if not scaled_rects:
+        return image
+
+    _draw_normalized_shapes(odraw, scaled_rects, shape=shape, fill=fill_rgba)
+    combined = Image.alpha_composite(base_rgba, overlay).convert("RGB")
+    cdraw = ImageDraw.Draw(combined)
+    for rect in scaled_rects:
+        nx1, ny1, nx2, ny2 = normalize_shape_rect(*rect, shape=shape)
+        if shape in ("ellipse", "circle"):
+            cdraw.ellipse([nx1, ny1, nx2, ny2], outline=outline_hex, width=2)
+        elif shape == "round_rect":
+            radius = max(4, min(28, min(nx2 - nx1, ny2 - ny1) // 4))
+            cdraw.rounded_rectangle([nx1, ny1, nx2, ny2], radius=radius, outline=outline_hex, width=2)
+        else:
+            cdraw.rectangle([nx1, ny1, nx2, ny2], outline=outline_hex, width=2)
+    return combined
+
+
 def draw_boxes_on_image(
         image: Image.Image,
         boxes: List[BoxAnnotation],
@@ -264,16 +306,17 @@ def draw_text_annotations_on_image(
 ) -> Image.Image:
     if not annotations:
         return image
+    safe_scale = max(0.0, float(coord_scale))
     out = image.copy()
     draw = ImageDraw.Draw(out)
     for item in annotations:
-        fsize = max(10, int(round(item.font_size * coord_scale)))
+        fsize = max(10, int(round(item.font_size * safe_scale)))
         font = load_font_cached(fsize, bold=True)
-        cw = item.custom_w * coord_scale if item.custom_w is not None else None
-        ch = item.custom_h * coord_scale if item.custom_h is not None else None
+        cw = item.custom_w * safe_scale if item.custom_w is not None else None
+        ch = item.custom_h * safe_scale if item.custom_h is not None else None
         bx1, by1, bx2, by2, line_items = compute_text_box_and_pos(
-            item.x * coord_scale,
-            item.y * coord_scale,
+            item.x * safe_scale,
+            item.y * safe_scale,
             item.text,
             fsize,
             custom_w=cw,
@@ -285,7 +328,7 @@ def draw_text_annotations_on_image(
             radius=max(6, int(round(pad * 0.75))),
             fill="#FFFFFF",
             outline=item.color,
-            width=max(1, int(round(1.5 * coord_scale)) if coord_scale else 1),
+            width=max(1, int(round(1.5 * safe_scale))),
         )
         for ln, lx, ly, _ in line_items:
             if ln:
