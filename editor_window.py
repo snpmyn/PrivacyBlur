@@ -8,7 +8,7 @@ import tkinter.messagebox as messagebox
 import tkinter.simpledialog as simpledialog
 from functools import partial
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PIL import Image, ImageTk, UnidentifiedImageError
 
@@ -1124,29 +1124,58 @@ class PrivacyEditorWindow:
         ny2 = max(ny1 + min_h, min(img_h, int(ny2)))
         return nx1, ny1, nx2, ny2
 
+    @staticmethod
+    def _find_reverse_match(items: List[Any], predicate: Callable[[int, Any], bool]) -> int:
+        for idx in range(len(items) - 1, -1, -1):
+            if predicate(idx, items[idx]):
+                return idx
+        return -1
+
+    def _point_in_shaped_rect(self, ox: int, oy: int, rect: Rect) -> bool:
+        x1, y1, x2, y2 = rect
+        left, right = sorted((x1, x2))
+        top, bottom = sorted((y1, y2))
+        if self.mask_shape in ("ellipse", "circle"):
+            cx, cy = (left + right) / 2.0, (top + bottom) / 2.0
+            rx, ry = max(1.0, (right - left) / 2.0), max(1.0, (bottom - top) / 2.0)
+            return ((ox - cx) / rx) ** 2 + ((oy - cy) / ry) ** 2 <= 1.0
+        return left <= ox <= right and top <= oy <= bottom
+
+    def _find_button_at_disp(
+            self,
+            cx: int,
+            cy: int,
+            items: List[Rect],
+            bounds_getter: Callable[[int, int, int, int], Optional[Tuple[int, int, int, int]]],
+    ) -> int:
+        def _hit(_idx: int, rect: Rect) -> bool:
+            btn_bounds = bounds_getter(*self._get_disp_rect_bounds(rect))
+            return bool(btn_bounds and btn_bounds[0] <= cx <= btn_bounds[2] and btn_bounds[1] <= cy <= btn_bounds[3])
+
+        return self._find_reverse_match(items, _hit)
+
     def _get_box_disp_bounds(self, b: BoxAnnotation) -> Tuple[float, float, float, float]:
         return min(b.x1, b.x2) * self.scale, min(b.y1, b.y2) * self.scale, max(b.x1, b.x2) * self.scale, max(b.y1,
                                                                                                              b.y2) * self.scale
 
     def _find_clicked_box_index(self, ox: int, oy: int) -> int:
-        for idx in range(len(self.boxes) - 1, -1, -1):
-            b = self.boxes[idx]
-            left, right = sorted((b.x1, b.x2))
-            top, bottom = sorted((b.y1, b.y2))
-            if left <= ox <= right and top <= oy <= bottom:
-                return idx
-        return -1
+        return self._find_reverse_match(
+            self.boxes,
+            lambda _idx, b: (
+                    min(b.x1, b.x2) <= ox <= max(b.x1, b.x2) and min(b.y1, b.y2) <= oy <= max(b.y1, b.y2)
+            ),
+        )
 
     def _get_text_disp_bounds(self, item: TextAnnotation) -> Tuple[float, float, float, float]:
         ox1, oy1, ox2, oy2 = _get_text_bounds_orig(item)
         return ox1 * self.scale, oy1 * self.scale, ox2 * self.scale, oy2 * self.scale
 
     def _find_clicked_text_index(self, ox: int, oy: int) -> int:
-        for idx in range(len(self.texts) - 1, -1, -1):
-            x1, y1, x2, y2 = _get_text_bounds_orig(self.texts[idx])
-            if x1 - 4 <= ox <= x2 + 4 and y1 - 4 <= oy <= y2 + 4:
-                return idx
-        return -1
+        def _hit(_idx: int, item: TextAnnotation) -> bool:
+            x1, y1, x2, y2 = _get_text_bounds_orig(item)
+            return x1 - 4 <= ox <= x2 + 4 and y1 - 4 <= oy <= y2 + 4
+
+        return self._find_reverse_match(self.texts, _hit)
 
     @staticmethod
     def _point_to_segment_dist(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> float:
@@ -1160,11 +1189,10 @@ class PrivacyEditorWindow:
 
     def _find_clicked_arrow_index(self, ox: int, oy: int) -> int:
         threshold = max(8.0, 12.0 / max(0.1, self.scale))
-        for idx in range(len(self.arrows) - 1, -1, -1):
-            arr = self.arrows[idx]
-            if self._point_to_segment_dist(ox, oy, arr.x1, arr.y1, arr.x2, arr.y2) <= threshold:
-                return idx
-        return -1
+        return self._find_reverse_match(
+            self.arrows,
+            lambda _idx, arr: self._point_to_segment_dist(ox, oy, arr.x1, arr.y1, arr.x2, arr.y2) <= threshold,
+        )
 
     def _get_close_button_bounds(self, dx1: int, dy1: int, dx2: int, dy2: int) -> Optional[Tuple[int, int, int, int]]:
         btn_size = min(self.CLOSE_BTN_MAX, (dy2 - dy1) - self.CLOSE_V_PAD * 2, (dx2 - dx1) - self.CLOSE_RIGHT_PAD * 2)
@@ -1208,11 +1236,7 @@ class PrivacyEditorWindow:
         return False
 
     def _find_clicked_close_button_index(self, cx: int, cy: int) -> int:
-        for idx in range(len(self.rects) - 1, -1, -1):
-            btn_bounds = self._get_close_button_bounds(*self._get_disp_rect_bounds(self.rects[idx]))
-            if btn_bounds and btn_bounds[0] <= cx <= btn_bounds[2] and btn_bounds[1] <= cy <= btn_bounds[3]:
-                return idx
-        return -1
+        return self._find_button_at_disp(cx, cy, self.rects, self._get_close_button_bounds)
 
     def _get_pending_close_button_bounds(self, dx1: int, dy1: int, dx2: int, dy2: int) -> Optional[
         Tuple[int, int, int, int]]:
@@ -1228,39 +1252,13 @@ class PrivacyEditorWindow:
         return bx1, by1, bx2, by2
 
     def _find_clicked_pending_close_button_index(self, cx: int, cy: int) -> int:
-        for idx in range(len(self.pending_rects) - 1, -1, -1):
-            btn_bounds = self._get_pending_close_button_bounds(*self._get_disp_rect_bounds(self.pending_rects[idx]))
-            if btn_bounds and btn_bounds[0] <= cx <= btn_bounds[2] and btn_bounds[1] <= cy <= btn_bounds[3]:
-                return idx
-        return -1
+        return self._find_button_at_disp(cx, cy, self.pending_rects, self._get_pending_close_button_bounds)
 
     def _find_clicked_pending_rect_index(self, ox: int, oy: int) -> int:
-        for idx in range(len(self.pending_rects) - 1, -1, -1):
-            x1, y1, x2, y2 = self.pending_rects[idx]
-            left, right = sorted((x1, x2))
-            top, bottom = sorted((y1, y2))
-            if self.mask_shape in ("ellipse", "circle"):
-                cx, cy = (left + right) / 2.0, (top + bottom) / 2.0
-                rx, ry = max(1.0, (right - left) / 2.0), max(1.0, (bottom - top) / 2.0)
-                if ((ox - cx) / rx) ** 2 + ((oy - cy) / ry) ** 2 <= 1.0:
-                    return idx
-            elif left <= ox <= right and top <= oy <= bottom:
-                return idx
-        return -1
+        return self._find_reverse_match(self.pending_rects, lambda _idx, r: self._point_in_shaped_rect(ox, oy, r))
 
     def _find_clicked_rect_index(self, ox: int, oy: int) -> int:
-        for idx in range(len(self.rects) - 1, -1, -1):
-            x1, y1, x2, y2 = self.rects[idx]
-            left, right = sorted((x1, x2))
-            top, bottom = sorted((y1, y2))
-            if self.mask_shape in ("ellipse", "circle"):
-                cx, cy = (left + right) / 2.0, (top + bottom) / 2.0
-                rx, ry = max(1.0, (right - left) / 2.0), max(1.0, (bottom - top) / 2.0)
-                if ((ox - cx) / rx) ** 2 + ((oy - cy) / ry) ** 2 <= 1.0:
-                    return idx
-            elif left <= ox <= right and top <= oy <= bottom:
-                return idx
-        return -1
+        return self._find_reverse_match(self.rects, lambda _idx, r: self._point_in_shaped_rect(ox, oy, r))
 
     def _on_double_click(self, event: Any = None) -> None:
         if self._ocr_running or event is None:
@@ -1445,6 +1443,25 @@ class PrivacyEditorWindow:
         self.drag_start = (event.x, event.y)
         self._clear_temp_shapes()
 
+    def _move_rect_in_list(self, rects: List[Rect], idx: int, ox: int, oy: int) -> bool:
+        if self.move_last_orig is None or not (0 <= idx < len(rects)):
+            return False
+        dx, dy = ox - self.move_last_orig[0], oy - self.move_last_orig[1]
+        if not (dx or dy):
+            return False
+        if not self.move_pushed_undo:
+            self._push_undo()
+            self.move_pushed_undo = True
+        x1, y1, x2, y2 = rects[idx]
+        w, h = x2 - x1, y2 - y1
+        nx1 = max(0, min(max(0, self.original_image.width - w), x1 + dx))
+        ny1 = max(0, min(max(0, self.original_image.height - h), y1 + dy))
+        rects[idx] = (nx1, ny1, nx1 + w, ny1 + h)
+        self.move_last_orig = (ox, oy)
+        self._geom_dirty_during_drag = True
+        self._render(force_image=True)
+        return True
+
     def _on_mouse_drag(self, event: Any = None) -> None:
         if (
                 self._ocr_running
@@ -1573,42 +1590,14 @@ class PrivacyEditorWindow:
             return
 
         if self.moving_pending_idx is not None and self.move_last_orig is not None:
-            idx = self.moving_pending_idx
-            if 0 <= idx < len(self.pending_rects):
-                ox, oy = self._to_orig_coords(event.x, event.y)
-                dx, dy = ox - self.move_last_orig[0], oy - self.move_last_orig[1]
-                if dx or dy:
-                    if not self.move_pushed_undo:
-                        self._push_undo()
-                        self.move_pushed_undo = True
-                    x1, y1, x2, y2 = self.pending_rects[idx]
-                    w, h = x2 - x1, y2 - y1
-                    nx1 = max(0, min(max(0, self.original_image.width - w), x1 + dx))
-                    ny1 = max(0, min(max(0, self.original_image.height - h), y1 + dy))
-                    self.pending_rects[idx] = (nx1, ny1, nx1 + w, ny1 + h)
-                    self.move_last_orig = (ox, oy)
-                    self._geom_dirty_during_drag = True
-                    self._render(force_image=True)
-            return
+            ox, oy = self._to_orig_coords(event.x, event.y)
+            if self._move_rect_in_list(self.pending_rects, self.moving_pending_idx, ox, oy):
+                return
 
         if self.moving_rect_idx is not None and self.move_last_orig is not None:
-            idx = self.moving_rect_idx
-            if 0 <= idx < len(self.rects):
-                ox, oy = self._to_orig_coords(event.x, event.y)
-                dx, dy = ox - self.move_last_orig[0], oy - self.move_last_orig[1]
-                if dx or dy:
-                    if not self.move_pushed_undo:
-                        self._push_undo()
-                        self.move_pushed_undo = True
-                    x1, y1, x2, y2 = self.rects[idx]
-                    w, h = x2 - x1, y2 - y1
-                    nx1 = max(0, min(max(0, self.original_image.width - w), x1 + dx))
-                    ny1 = max(0, min(max(0, self.original_image.height - h), y1 + dy))
-                    self.rects[idx] = (nx1, ny1, nx1 + w, ny1 + h)
-                    self.move_last_orig = (ox, oy)
-                    self._geom_dirty_during_drag = True
-                    self._render(force_image=True)
-            return
+            ox, oy = self._to_orig_coords(event.x, event.y)
+            if self._move_rect_in_list(self.rects, self.moving_rect_idx, ox, oy):
+                return
 
         if not self.drag_start:
             return
@@ -1860,6 +1849,17 @@ class PrivacyEditorWindow:
             tags="mask_overlay",
         )
 
+    def _draw_pending_overlay_item(self, idx: int, rect: Rect) -> None:
+        pdx1, pdy1, pdx2, pdy2 = self._get_disp_rect_bounds(rect)
+        if idx == self.selected_pending_idx:
+            self.canvas.create_rectangle(
+                pdx1, pdy1, pdx2, pdy2,
+                outline="#FFFFFF", width=2, dash=(4, 2), tags="mask_overlay"
+            )
+        p_bounds = self._get_pending_close_button_bounds(pdx1, pdy1, pdx2, pdy2)
+        if p_bounds:
+            self._draw_close_button(*p_bounds, hover=(idx == self.hover_pending_close_idx))
+
     def _redraw_overlays_only(self) -> None:
         self.canvas.delete("mask_overlay")
         self._close_icons.clear()
@@ -1873,15 +1873,7 @@ class PrivacyEditorWindow:
                 drawn_upper_btns.append(btn_bounds)
 
         for idx in range(len(self.pending_rects) - 1, -1, -1):
-            pdx1, pdy1, pdx2, pdy2 = self._get_disp_rect_bounds(self.pending_rects[idx])
-            if idx == self.selected_pending_idx:
-                self.canvas.create_rectangle(
-                    pdx1, pdy1, pdx2, pdy2,
-                    outline="#FFFFFF", width=2, dash=(4, 2), tags="mask_overlay"
-                )
-            p_bounds = self._get_pending_close_button_bounds(pdx1, pdy1, pdx2, pdy2)
-            if p_bounds:
-                self._draw_close_button(*p_bounds, hover=(idx == self.hover_pending_close_idx))
+            self._draw_pending_overlay_item(idx, self.pending_rects[idx])
 
         if self.selected_box_idx is not None and 0 <= self.selected_box_idx < len(self.boxes):
             dx1, dy1, dx2, dy2 = self._get_box_disp_bounds(self.boxes[self.selected_box_idx])
