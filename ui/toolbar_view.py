@@ -78,23 +78,23 @@ class EditorToolbar:
         self.ocr_btn.pack(side=tk.LEFT, padx=2)
 
         self.confirm_cover_btn = self._make_button(
-            "copy", "确认覆盖", callbacks["on_confirm_pending"],
+            "confirm", "确认覆盖", callbacks["on_confirm_pending"],
             width=104, height=32, radius=16, border_width=2, font_size=12, bold=True,
         )
         self.locked_buttons.append(self.confirm_cover_btn)
 
         ToolbarDivider(self.frame, t.bg_card, height=32, color=t.divider_rgba).pack(side=tk.LEFT, padx=2)
 
-        # 3. 图片来源组（截图 / 选择） + 右侧竖向分隔线
+        # 3. 图片来源组（截图 / 选择独立撞色） + 右侧竖向分隔线
         self.capture_btn = self._make_button(
-            "source", "截图", callbacks["on_capture"],
+            "capture", "截图", callbacks["on_capture"],
             width=56, height=32, radius=16, border_width=2, font_size=12, bold=True,
         )
         self.capture_btn.pack(side=tk.LEFT, padx=2)
         self.locked_buttons.append(self.capture_btn)
 
         self.select_btn = self._make_button(
-            "source", "选择", callbacks["on_select_image"],
+            "select", "选择", callbacks["on_select_image"],
             width=56, height=32, radius=16, border_width=2, font_size=12, bold=True,
         )
         self.select_btn.pack(side=tk.LEFT, padx=2)
@@ -105,14 +105,14 @@ class EditorToolbar:
         # 4. 历史编辑组（撤销 / 清空） + 右侧竖向分隔线 + 独立“设置”按钮
         self.undo_btn = self._make_button(
             "undo", "撤销", callbacks["on_undo"],
-            width=56, height=32, radius=16, border_width=2, font_size=12,
+            width=56, height=32, radius=16, border_width=2, font_size=12, bold=True,
         )
         self.undo_btn.pack(side=tk.LEFT, padx=2)
         self.locked_buttons.append(self.undo_btn)
 
         self.clear_btn = self._make_button(
             "clear", "清空", callbacks["on_clear_all"],
-            width=56, height=32, radius=16, border_width=2, font_size=12,
+            width=56, height=32, radius=16, border_width=2, font_size=12, bold=True,
         )
         self.clear_btn.pack(side=tk.LEFT, padx=2)
         self.locked_buttons.append(self.clear_btn)
@@ -121,7 +121,7 @@ class EditorToolbar:
 
         self.settings_btn = self._make_button(
             "badge", "设置", callbacks["on_open_settings"],
-            width=52, height=32, radius=16, border_width=1, font_size=12, bold=True,
+            width=52, height=32, radius=16, border_width=2, font_size=12, bold=True,
         )
         self.settings_btn.pack(side=tk.LEFT, padx=2)
         self.locked_buttons.append(self.settings_btn)
@@ -136,7 +136,7 @@ class EditorToolbar:
 
         self.count_badge = self._make_button(
             "count", "已标注 0 处", lambda: None,
-            width=88, height=30, radius=15, border_width=1, font_size=12, bold=True,
+            width=88, height=30, radius=15, border_width=2, font_size=12, bold=True,
         )
         self.count_badge.configure(cursor="arrow")
         self.count_badge.unbind("<Button-1>")
@@ -155,11 +155,11 @@ class EditorToolbar:
             width=84,
             height=30,
             radius=15,
-            bg_hex="#FAF4EC",
-            hover_hex="#FFF3D6",
-            fg_hex=t.text_muted,
-            border_hex="#E6CFA8",
-            border_width=1,
+            bg_hex="#9775FA",
+            hover_hex="#B197FC",
+            fg_hex="#FFFFFF",
+            border_hex="#F3F0FF",
+            border_width=2,
             font_size=12,
             bold=True,
             parent_bg=t.bg_card,
@@ -184,7 +184,7 @@ class EditorToolbar:
         return f"{shape_label} · {mode_label}", "#CBD5E1"
 
     def _make_button(self, key: str, text: str, command: Any, **kwargs: Any) -> RoundedPillButton:
-        pal = self.theme.buttons[key]
+        pal = self.theme.buttons.get(key) or self.theme.buttons["capture"]
         padding_x = kwargs.pop("padding_x", 10)
         return RoundedPillButton(
             self.frame,
