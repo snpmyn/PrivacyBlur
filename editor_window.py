@@ -1,24 +1,34 @@
-import json
 import logging
 import math
-import threading
 import tkinter as tk
 import tkinter.filedialog as filedialog
 import tkinter.messagebox as messagebox
 import tkinter.simpledialog as simpledialog
-from functools import partial
-from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-from PIL import Image, ImageDraw, ImageFont, ImageTk, UnidentifiedImageError
+from PIL import Image, ImageTk, UnidentifiedImageError
 
+from core.canvas_hit_test import (
+    CornerName,
+    EdgeName,
+    compute_corner_resized_rect,
+    corner_cursor,
+    edge_cursor,
+    find_corner_at_disp,
+    find_edge_at_disp,
+    find_reverse_match,
+    get_text_bounds_orig,
+    point_in_shaped_rect,
+    point_to_segment_dist,
+    rect_corners,
+    rects_overlap,
+)
 from core.canvas_renderer import (
     ArrowAnnotation,
     BoxAnnotation,
     Rect,
     TextAnnotation,
     apply_shaped_masks,
-    compute_text_box_and_pos,
     draw_arrows_on_image,
     draw_boxes_on_image,
     draw_text_annotations_on_image,
@@ -27,193 +37,32 @@ from core.canvas_renderer import (
     render_composite_image,
 )
 from core.clipboard_win import set_image_to_clipboard
+from core.ocr_controller import OcrTaskController
 from core.ocr_detector import PrivacyDetector
-from core.screen_capture import capture_screen_region
-from ui.theme import DEFAULT_THEME, EditorTheme, pick_contrasting_fg_hex
-from ui.widgets import (
-    RoundedPillButton,
-    SettingsDialog,
-    ToolbarDivider,
-    render_close_icon_cached,
-    render_rounded_card_cached,
+from core.preferences import (
+    DEFAULT_ACTIVE_TOOL,
+    DEFAULT_MASK_COLOR,
+    HANDLE_HALF_SIZE,
+    MASK_COLOR_OPTIONS,
+    MASK_MODE_LABELS,
+    MASK_SHAPE_LABELS,
+    MIN_BOX_SIZE_ORIG,
+    MIN_TEXT_BOX_H,
+    MIN_TEXT_BOX_W,
+    create_opaque_sample_image,
+    get_default_prefs,
+    is_valid_hex_color,
+    load_prefs,
+    save_prefs,
 )
+from core.screen_capture import capture_screen_region
+from ui.theme import DEFAULT_THEME, EditorTheme
+from ui.toolbar_view import EditorToolbar
+from ui.widgets import SettingsDialog, render_close_icon_cached
 
-CornerName = str  # "nw" | "ne" | "se" | "sw"
-EdgeName = str  # "n" | "s" | "w" | "e"
 UndoSnapshot = Tuple[List[Rect], List[BoxAnnotation], List[TextAnnotation], List[ArrowAnnotation], List[Rect]]
 
 logger = logging.getLogger(__name__)
-
-_PREFS_PATH = Path.home() / ".privacy_masker_prefs.json"
-
-DEFAULT_MASK_MODE = "solid"
-DEFAULT_MASK_COLOR = "#000000"
-DEFAULT_MASK_SHAPE = "rect"
-DEFAULT_ACTIVE_TOOL = "mask"  # "mask" | "box" | "text" | "arrow"
-
-HANDLE_HALF_SIZE = 5
-HANDLE_HIT_RADIUS = 7
-EDGE_HIT_TOLERANCE = 6
-MIN_BOX_SIZE_ORIG = 12
-MIN_TEXT_BOX_W = 24
-MIN_TEXT_BOX_H = 20
-
-MASK_MODE_LABELS: Dict[str, str] = {
-    "solid": "纯色块",
-    "mosaic": "马赛克",
-    "blur": "高斯模糊",
-}
-
-MASK_SHAPE_LABELS: Dict[str, str] = {
-    "rect": "矩形",
-    "round_rect": "圆角矩形",
-    "ellipse": "椭圆",
-    "circle": "圆",
-}
-
-MASK_COLOR_OPTIONS: Tuple[Tuple[str, str], ...] = (
-    ("黑", "#000000"),
-    ("白", "#FFFFFF"),
-    ("灰", "#475569"),
-    ("蓝", "#1D4ED8"),
-)
-
-
-def _is_valid_hex_color(value: str) -> bool:
-    s = value.strip()
-    if len(s) != 7 or not s.startswith("#"):
-        return False
-    return all(ch in "0123456789abcdefABCDEF" for ch in s[1:])
-
-
-def _load_prefs() -> Dict[str, Any]:
-    defaults: Dict[str, Any] = {
-        "auto_ocr": False,
-        "mask_mode": DEFAULT_MASK_MODE,
-        "mask_color": DEFAULT_MASK_COLOR,
-        "mask_shape": DEFAULT_MASK_SHAPE,
-    }
-    try:
-        if not _PREFS_PATH.exists():
-            return defaults
-        data = json.loads(_PREFS_PATH.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            return defaults
-        if isinstance(data.get("auto_ocr"), bool):
-            defaults["auto_ocr"] = data["auto_ocr"]
-        if data.get("mask_mode") in MASK_MODE_LABELS:
-            defaults["mask_mode"] = data["mask_mode"]
-        if isinstance(data.get("mask_color"), str) and _is_valid_hex_color(data["mask_color"]):
-            defaults["mask_color"] = data["mask_color"].upper()
-        if data.get("mask_shape") in MASK_SHAPE_LABELS:
-            defaults["mask_shape"] = data["mask_shape"]
-    except (OSError, ValueError, TypeError):
-        pass
-    return defaults
-
-
-def _save_prefs(prefs: Dict[str, Any]) -> None:
-    try:
-        clean_payload = {
-            "auto_ocr": bool(prefs.get("auto_ocr", False)),
-            "mask_mode": prefs.get("mask_mode", DEFAULT_MASK_MODE),
-            "mask_color": prefs.get("mask_color", DEFAULT_MASK_COLOR),
-            "mask_shape": prefs.get("mask_shape", DEFAULT_MASK_SHAPE),
-        }
-        _PREFS_PATH.write_text(json.dumps(clean_payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    except OSError:
-        pass
-
-
-def _find_corner_at_disp(
-        cx: float,
-        cy: float,
-        corners: Dict[CornerName, Tuple[float, float]],
-) -> Optional[CornerName]:
-    for name, (hx, hy) in corners.items():
-        if abs(cx - hx) <= HANDLE_HIT_RADIUS and abs(cy - hy) <= HANDLE_HIT_RADIUS:
-            return name
-    return None
-
-
-def _get_text_bounds_orig(item: TextAnnotation) -> Tuple[int, int, int, int]:
-    bx1, by1, bx2, by2, _ = compute_text_box_and_pos(
-        item.x, item.y, item.text, item.font_size, custom_w=item.custom_w, custom_h=item.custom_h
-    )
-    return int(round(bx1)), int(round(by1)), int(round(bx2)), int(round(by2))
-
-
-def _load_sample_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    for font_name in ("msyh.ttc", "simhei.ttf", "arial.ttf"):
-        try:
-            return ImageFont.truetype(font_name, size=size)
-        except OSError:
-            continue
-    return ImageFont.load_default()
-
-
-def _create_opaque_sample_image(width: int = 960, height: int = 580) -> Image.Image:
-    """生成不透明的示例样张底图，便于未载入真实图片时直接试用各项标注。"""
-    w = max(480, width)
-    h = max(320, height)
-    img = Image.new("RGB", (w, h), "#1E293B")
-    draw = ImageDraw.Draw(img)
-
-    step = 32
-    for gx in range(0, w, step):
-        draw.line([(gx, 0), (gx, h)], fill="#263349", width=1)
-    for gy in range(0, h, step):
-        draw.line([(0, gy), (w, gy)], fill="#263349", width=1)
-
-    pad_x = max(48, w // 10)
-    pad_y = max(44, h // 10)
-    card_x1, card_y1 = pad_x, pad_y
-    card_x2, card_y2 = w - pad_x, h - pad_y
-    draw.rounded_rectangle([card_x1, card_y1, card_x2, card_y2], radius=14, fill="#F8FAFC", outline="#CBD5E1", width=2)
-
-    bar_h = 42
-    draw.rounded_rectangle(
-        [card_x1, card_y1, card_x2, card_y1 + bar_h],
-        radius=14,
-        fill="#E2E8F0",
-        outline="#CBD5E1",
-        width=2,
-    )
-    draw.rectangle([card_x1, card_y1 + bar_h - 14, card_x2, card_y1 + bar_h], fill="#E2E8F0")
-
-    for idx, dot_color in enumerate(("#EF4444", "#F59E0B", "#10B981")):
-        dx = card_x1 + 18 + idx * 20
-        dy = card_y1 + bar_h // 2
-        draw.ellipse([dx - 5, dy - 5, dx + 5, dy + 5], fill=dot_color)
-
-    body_x1 = card_x1 + 28
-    body_y1 = card_y1 + bar_h + 24
-    title_font = _load_sample_font(20)
-    body_font = _load_sample_font(14)
-
-    draw.text((body_x1, body_y1), "示例样张（未载入真实图片）", fill="#0F172A", font=title_font)
-    draw.text(
-        (body_x1, body_y1 + 32),
-        "可直接试用打码、选框、文本、箭头；点击上方「截图」或「选择」替换真实图片",
-        fill="#475569",
-        font=body_font,
-    )
-
-    sample_blocks = [
-        (body_x1, body_y1 + 78, body_x1 + 240, body_y1 + 114, "#DBEAFE", "#3B82F6", "示例字段 A：138-0000-0000"),
-        (body_x1 + 268, body_y1 + 78, body_x1 + 520, body_y1 + 114, "#FEF3C7", "#D97706",
-         "示例字段 B：demo@example.com"),
-        (body_x1, body_y1 + 134, body_x1 + 520, body_y1 + 236, "#F1F5F9", "#94A3B8",
-         "示例内容区域（可拖拽框选测试马赛克 / 模糊 / 纯色块）"),
-    ]
-    for bx1, by1, bx2, by2, fill_hex, border_hex, label in sample_blocks:
-        if bx2 > card_x2 - 24:
-            bx2 = card_x2 - 24
-        if bx2 - bx1 > 60 and by2 - by1 > 20:
-            draw.rounded_rectangle([bx1, by1, bx2, by2], radius=8, fill=fill_hex, outline=border_hex, width=2)
-            draw.text((bx1 + 12, by1 + 9), label, fill="#1E293B", font=body_font)
-
-    return img
 
 
 class PrivacyEditorWindow:
@@ -223,12 +72,6 @@ class PrivacyEditorWindow:
     CLOSE_V_PAD = 2
     TOOLBAR_OUTER_PAD = 11
     TOOLBAR_CORNER_RADIUS = 12
-    _OCR_SPINNER_FRAMES = (
-        "识别中 ·",
-        "识别中 ··",
-        "识别中 ···",
-        "识别中 ··",
-    )
 
     def __init__(
             self,
@@ -245,13 +88,11 @@ class PrivacyEditorWindow:
 
         real_image = bool(has_image) and source_image is not None
         self.has_image: bool = real_image
-        if source_image is not None and real_image:
-            self.original_image = source_image.convert("RGB")
-        else:
-            self.original_image = _create_opaque_sample_image()
-        self.detector = detector
+        self.original_image: Image.Image = (
+            source_image.convert("RGB") if source_image is not None and real_image else create_opaque_sample_image()
+        )
 
-        prefs = _load_prefs()
+        prefs = load_prefs()
         self.auto_ocr_enabled: bool = bool(prefs["auto_ocr"])
         self.mask_shape: str = str(prefs["mask_shape"])
         self.mode_var = tk.StringVar(value=str(prefs["mask_mode"]))
@@ -265,13 +106,13 @@ class PrivacyEditorWindow:
         self._rendered_img_cache_key: Optional[Tuple[Any, ...]] = None
         self._cached_display_pil: Optional[Image.Image] = None
 
-        # rects: 已确认正式打码的区域；pending_rects: 初次覆盖/识别的半透明待确认区域
         self.rects: List[Rect] = []
         self.pending_rects: List[Rect] = []
         self.boxes: List[BoxAnnotation] = []
         self.texts: List[TextAnnotation] = []
         self.arrows: List[ArrowAnnotation] = []
         self.undo_stack: List[UndoSnapshot] = []
+
         self.selected_idx: Optional[int] = None
         self.selected_pending_idx: Optional[int] = None
         self.selected_box_idx: Optional[int] = None
@@ -309,16 +150,20 @@ class PrivacyEditorWindow:
         self.temp_box_id: Optional[int] = None
         self.temp_arrow_id: Optional[int] = None
         self.tk_img: Optional[ImageTk.PhotoImage] = None
-        self._toolbar_card_photo: Optional[ImageTk.PhotoImage] = None
         self._close_icons: List[ImageTk.PhotoImage] = []
-        self._locked_buttons: List[RoundedPillButton] = []
 
-        self._ocr_running: bool = False
-        self._detect_seq: int = 0
-        self._ocr_anim_after_id: Optional[str] = None
-        self._ocr_anim_idx: int = 0
         self._resize_after_id: Optional[str] = None
         self._is_closed: bool = False
+
+        self.ocr_controller = OcrTaskController(
+            root=self.root,
+            detector=detector,
+            is_closed_fn=lambda: self._is_closed,
+            on_lock_change=self._on_ocr_lock_change,
+            on_button_state=self._on_ocr_button_state,
+            on_sync_availability=self._sync_toolbar_state,
+            on_rects_detected=self._apply_detected_rects,
+        )
 
         self.root.bind("<Destroy>", self._on_root_destroy, add="+")
         self.root.bind("<Configure>", self._on_root_configure, add="+")
@@ -326,43 +171,56 @@ class PrivacyEditorWindow:
         self._build_ui()
         self._bind_shortcuts()
         self._sync_status_badges()
-        self._sync_tool_buttons()
-        self._sync_pending_ui()
-        self._sync_image_availability_state()
+        self.toolbar.sync_tools(self.active_tool)
+        self._sync_toolbar_state()
         self._recompute_display_geometry(avail_w=1120, avail_h=700)
         self._render(force_image=True)
 
         if self.has_image and self.auto_ocr_enabled:
-            self._start_ocr_detection()
+            self.ocr_controller.start(self.original_image)
+
+    @property
+    def _ocr_running(self) -> bool:
+        return self.ocr_controller.running
 
     def _has_any_annotation(self) -> bool:
         return bool(self.rects or self.pending_rects or self.boxes or self.texts or self.arrows)
 
-    def _sync_image_availability_state(self) -> None:
+    def _sync_toolbar_state(self) -> None:
         if self._is_closed:
             return
-        not_running = not self._ocr_running
-        self.ocr_btn.set_disabled(not not_running)
-        self.copy_btn.set_disabled(not not_running)
-        self.confirm_cover_btn.set_disabled(not (not_running and bool(self.pending_rects)))
+        self.toolbar.sync_pending_and_availability(
+            pending_count=len(self.pending_rects),
+            ocr_running=self._ocr_running,
+        )
 
-    def _sync_pending_ui(self) -> None:
+    def _on_ocr_button_state(self, active: bool, text: str) -> None:
+        if not self._is_closed:
+            self.toolbar.set_ocr_button_anim(active=active, text=text)
+
+    def _on_ocr_lock_change(self, locked: bool) -> None:
         if self._is_closed:
             return
-        count = len(self.pending_rects)
-        if count > 0:
-            self.confirm_cover_btn.set_text(f"确认覆盖 ({count})")
-            if not self.confirm_cover_btn.winfo_manager():
-                self.confirm_cover_btn.pack(side=tk.LEFT, padx=2, after=self.ocr_btn)
-        elif self.confirm_cover_btn.winfo_manager():
-            self.confirm_cover_btn.pack_forget()
-        self._sync_image_availability_state()
+        self.toolbar.set_locked(locked=locked, pending_count=len(self.pending_rects))
+        if locked:
+            self.drag_start = None
+            self._clear_moving_state()
+            self._clear_resizing_state()
+            self._geom_dirty_during_drag = False
+            self.pressed_close_idx = None
+            self.hover_close_idx = None
+            self.pressed_pending_close_idx = None
+            self.hover_pending_close_idx = None
+            self._clear_temp_shapes()
+            self.canvas.configure(cursor="watch")
+        else:
+            self.canvas.configure(cursor="crosshair")
 
     def _on_root_destroy(self, event: Any = None) -> None:
         if event is not None and event.widget is not self.root:
             return
         self._is_closed = True
-        self._stop_ocr_button_animation()
+        self.ocr_controller.stop_animation()
         if self._resize_after_id is not None:
             try:
                 self.root.after_cancel(self._resize_after_id)
@@ -418,188 +276,39 @@ class PrivacyEditorWindow:
         self.canvas.configure(width=self.disp_w, height=self.disp_h)
         self._center_canvas_in_wrap()
 
-    def _on_toolbar_bg_configure(self, event: Any = None) -> None:
-        if self._is_closed or not hasattr(self, "toolbar_bg_canvas"):
-            return
-        w = max(64, int(event.width) if event is not None else self.toolbar_bg_canvas.winfo_width())
-        self._toolbar_frame.update_idletasks()
-        content_h = max(34, self._toolbar_frame.winfo_reqheight())
-        pad_v = 9
-        total_h = content_h + pad_v * 2
-        if int(self.toolbar_bg_canvas.cget("height")) != total_h:
-            self.toolbar_bg_canvas.configure(height=total_h)
-
-        photo = render_rounded_card_cached(
-            width=w,
-            height=total_h,
-            radius=self.TOOLBAR_CORNER_RADIUS,
-            bg_color=self.theme.toolbar_card_rgba,
-            border_color=self.theme.toolbar_border_rgba,
-        )
-        self._toolbar_card_photo = photo
-        self.toolbar_bg_canvas.delete("card_bg")
-        self.toolbar_bg_canvas.create_image(0, 0, anchor=tk.NW, image=photo, tags="card_bg")
-        self.toolbar_bg_canvas.tag_lower("card_bg")
-
-        inner_x = 12
-        inner_w = max(32, w - inner_x * 2)
-        self.toolbar_bg_canvas.coords("toolbar_win", inner_x, pad_v)
-        self.toolbar_bg_canvas.itemconfigure("toolbar_win", width=inner_w, height=content_h)
-
-    def _make_button(self, parent: tk.Misc, key: str, text: str, command: Any, **kwargs: Any) -> RoundedPillButton:
-        pal = self.theme.buttons[key]
-        return RoundedPillButton(
-            parent,
-            text=text,
-            command=command,
-            bg_hex=pal.bg,
-            hover_hex=pal.hover,
-            active_hex=pal.active,
-            fg_hex=pal.fg,
-            active_fg_hex=pal.active_fg,
-            border_hex=pal.border,
-            parent_bg=self.theme.bg_card,
-            **kwargs,
-        )
-
     def _build_ui(self) -> None:
-        t = self.theme
-        toolbar_wrap = tk.Frame(self.root, bg=t.bg_app, padx=self.TOOLBAR_OUTER_PAD, pady=0)
-        toolbar_wrap.pack(fill=tk.X, pady=(self.TOOLBAR_OUTER_PAD, 0))
-
-        self.toolbar_bg_canvas = tk.Canvas(toolbar_wrap, height=54, bg=t.bg_app, bd=0, highlightthickness=0)
-        self.toolbar_bg_canvas.pack(fill=tk.X)
-        self.toolbar_bg_canvas.bind("<Configure>", self._on_toolbar_bg_configure)
-
-        toolbar = tk.Frame(self.toolbar_bg_canvas, bg=t.bg_card)
-        self._toolbar_frame = toolbar
-        self.toolbar_bg_canvas.create_window(12, 9, anchor=tk.NW, window=toolbar, tags="toolbar_win")
-
-        self.mask_tool_btn = self._make_button(
-            toolbar, "mask", "打码", self._on_mask_tool_click,
-            width=54, height=32, radius=15, border_width=2, font_size=12, bold=True,
+        callbacks: Dict[str, Any] = {
+            "on_mask_click": lambda: self._select_tool("mask"),
+            "on_mask_right_click": self._on_mask_button_right_click,
+            "on_box_click": lambda: self._select_tool("box"),
+            "on_text_click": lambda: self._select_tool("text"),
+            "on_arrow_click": lambda: self._select_tool("arrow"),
+            "on_open_settings": self._open_settings_dialog,
+            "on_manual_ocr": lambda: (None if self._ocr_running else self.ocr_controller.start(self.original_image)),
+            "on_confirm_pending": self._confirm_pending_rects,
+            "on_capture": self._capture_new_region,
+            "on_select_image": self._select_local_image,
+            "on_undo": self._undo,
+            "on_clear_all": self._clear_all,
+            "on_copy_and_close": self._copy_and_close,
+        }
+        self.toolbar = EditorToolbar(
+            parent=self.root,
+            theme=self.theme,
+            outer_pad=self.TOOLBAR_OUTER_PAD,
+            corner_radius=self.TOOLBAR_CORNER_RADIUS,
+            initial_shape_label=MASK_SHAPE_LABELS[self.mask_shape],
+            initial_mode_label=MASK_MODE_LABELS[self.mode_var.get()],
+            initial_color=self.mask_color_var.get(),
+            callbacks=callbacks,
         )
-        self.mask_tool_btn.pack(side=tk.LEFT, padx=2)
-        self.mask_tool_btn.bind("<Button-3>", self._on_mask_button_right_click, add="+")
-        self._locked_buttons.append(self.mask_tool_btn)
 
-        self.box_tool_btn = self._make_button(
-            toolbar, "box", "选框", self._on_box_tool_click,
-            width=44, height=32, radius=15, border_width=2, font_size=12, bold=True, icon_name="box", icon_size=17,
+        self.canvas_wrap = tk.Frame(
+            self.root,
+            bg=self.theme.bg_app,
+            padx=self.TOOLBAR_OUTER_PAD,
+            pady=self.TOOLBAR_OUTER_PAD,
         )
-        self.box_tool_btn.pack(side=tk.LEFT, padx=2)
-        self._locked_buttons.append(self.box_tool_btn)
-
-        self.text_tool_btn = self._make_button(
-            toolbar, "text", "文本", self._on_text_tool_click,
-            width=44, height=32, radius=15, border_width=2, font_size=12, bold=True, icon_name="text", icon_size=17,
-        )
-        self.text_tool_btn.pack(side=tk.LEFT, padx=2)
-        self._locked_buttons.append(self.text_tool_btn)
-
-        self.arrow_tool_btn = self._make_button(
-            toolbar, "arrow", "箭头", self._on_arrow_tool_click,
-            width=44, height=32, radius=15, border_width=2, font_size=12, bold=True, icon_name="arrow", icon_size=17,
-        )
-        self.arrow_tool_btn.pack(side=tk.LEFT, padx=2)
-        self._locked_buttons.append(self.arrow_tool_btn)
-
-        ToolbarDivider(toolbar, t.bg_card, height=32, color=t.divider_rgba).pack(side=tk.LEFT, padx=2)
-
-        self.shape_badge = self._make_button(
-            toolbar, "badge", MASK_SHAPE_LABELS[self.mask_shape], self._open_settings_dialog,
-            width=64, height=28, radius=14, border_width=1, font_size=11, bold=True,
-        )
-        self.shape_badge.pack(side=tk.LEFT, padx=2)
-        self._locked_buttons.append(self.shape_badge)
-
-        self.mode_badge = self._make_button(
-            toolbar, "badge", MASK_MODE_LABELS[self.mode_var.get()], self._open_settings_dialog,
-            width=64, height=28, radius=14, border_width=1, font_size=11, bold=True,
-        )
-        self.mode_badge.pack(side=tk.LEFT, padx=2)
-        self._locked_buttons.append(self.mode_badge)
-
-        init_col = self.mask_color_var.get()
-        self.color_badge = RoundedPillButton(
-            toolbar,
-            text=init_col,
-            command=self._open_settings_dialog,
-            width=68,
-            height=28,
-            radius=14,
-            bg_hex=init_col,
-            hover_hex=init_col,
-            fg_hex=pick_contrasting_fg_hex(init_col, t.text_primary, "#FFFFFF"),
-            border_hex="#EED6B5",
-            border_width=1,
-            font_size=11,
-            bold=True,
-            parent_bg=t.bg_card,
-        )
-        self._locked_buttons.append(self.color_badge)
-
-        self._toolbar_sep_after_badges = ToolbarDivider(toolbar, t.bg_card, height=32, color=t.divider_rgba)
-        self._toolbar_sep_after_badges.pack(side=tk.LEFT, padx=2)
-
-        self.ocr_btn = self._make_button(
-            toolbar, "ocr", "一键 OCR 打码", self._on_manual_ocr_click,
-            width=106, height=32, radius=16, border_width=2, font_size=12, bold=True,
-        )
-        self.ocr_btn.pack(side=tk.LEFT, padx=2)
-
-        self.confirm_cover_btn = self._make_button(
-            toolbar, "copy", "确认覆盖", self._confirm_pending_rects,
-            width=104, height=32, radius=16, border_width=2, font_size=12, bold=True,
-        )
-        self._locked_buttons.append(self.confirm_cover_btn)
-
-        ToolbarDivider(toolbar, t.bg_card, height=32, color=t.divider_rgba).pack(side=tk.LEFT, padx=2)
-
-        self.capture_btn = self._make_button(
-            toolbar, "source", "截图", self._capture_new_region,
-            width=56, height=32, radius=16, border_width=2, font_size=12, bold=True,
-        )
-        self.capture_btn.pack(side=tk.LEFT, padx=2)
-        self._locked_buttons.append(self.capture_btn)
-
-        self.select_btn = self._make_button(
-            toolbar, "source", "选择", self._select_local_image,
-            width=56, height=32, radius=16, border_width=2, font_size=12, bold=True,
-        )
-        self.select_btn.pack(side=tk.LEFT, padx=2)
-        self._locked_buttons.append(self.select_btn)
-
-        self.undo_btn = self._make_button(
-            toolbar, "undo", "撤销", self._undo,
-            width=56, height=32, radius=16, border_width=2, font_size=12,
-        )
-        self.undo_btn.pack(side=tk.LEFT, padx=2)
-        self._locked_buttons.append(self.undo_btn)
-
-        self.clear_btn = self._make_button(
-            toolbar, "clear", "清空", self._clear_all,
-            width=56, height=32, radius=16, border_width=2, font_size=12,
-        )
-        self.clear_btn.pack(side=tk.LEFT, padx=2)
-        self._locked_buttons.append(self.clear_btn)
-
-        self.copy_btn = self._make_button(
-            toolbar, "copy", "复制并完成", self._copy_and_close,
-            width=108, height=34, radius=17, border_width=2, font_size=13, bold=True,
-        )
-        self.copy_btn.pack(side=tk.RIGHT, padx=2)
-        self._locked_buttons.append(self.copy_btn)
-
-        self.count_badge = self._make_button(
-            toolbar, "count", "已标注 0 处", lambda: None,
-            width=88, height=30, radius=15, border_width=1, font_size=12, bold=True,
-        )
-        self.count_badge.configure(cursor="arrow")
-        self.count_badge.unbind("<Button-1>")
-        self.count_badge.pack(side=tk.RIGHT, padx=2)
-
-        self.canvas_wrap = tk.Frame(self.root, bg=t.bg_app, padx=self.TOOLBAR_OUTER_PAD, pady=self.TOOLBAR_OUTER_PAD)
         self.canvas_wrap.pack(fill=tk.BOTH, expand=True)
         self.canvas_wrap.bind("<Configure>", lambda _e: self._center_canvas_in_wrap(), add="+")
 
@@ -609,7 +318,7 @@ class PrivacyEditorWindow:
             height=self.disp_h,
             bg="#0F172A",
             highlightthickness=1,
-            highlightbackground=t.canvas_border,
+            highlightbackground=self.theme.canvas_border,
         )
         self._center_canvas_in_wrap()
 
@@ -655,39 +364,17 @@ class PrivacyEditorWindow:
                 setattr(self, attr, None)
         self.temp_shape_kind = None
 
-    def _set_active_tool(self, tool: str) -> None:
-        if tool not in ("mask", "box", "text", "arrow"):
+    def _select_tool(self, tool: str) -> None:
+        if self._ocr_running or tool not in ("mask", "box", "text", "arrow"):
             return
         self.active_tool = tool
-        self._sync_tool_buttons()
+        self.toolbar.sync_tools(self.active_tool)
         self.canvas.configure(cursor="crosshair")
-
-    def _sync_tool_buttons(self) -> None:
-        self.mask_tool_btn.set_active(self.active_tool == "mask")
-        self.box_tool_btn.set_active(self.active_tool == "box")
-        self.text_tool_btn.set_active(self.active_tool == "text")
-        self.arrow_tool_btn.set_active(self.active_tool == "arrow")
-
-    def _on_mask_tool_click(self) -> None:
-        if not self._ocr_running:
-            self._set_active_tool("mask")
 
     def _on_mask_button_right_click(self, _event: Any = None) -> None:
         if not self._ocr_running:
-            self._set_active_tool("mask")
+            self._select_tool("mask")
             self._open_settings_dialog()
-
-    def _on_box_tool_click(self) -> None:
-        if not self._ocr_running:
-            self._set_active_tool("box")
-
-    def _on_text_tool_click(self) -> None:
-        if not self._ocr_running:
-            self._set_active_tool("text")
-
-    def _on_arrow_tool_click(self) -> None:
-        if not self._ocr_running:
-            self._set_active_tool("arrow")
 
     def _open_settings_dialog(self) -> None:
         if self._ocr_running:
@@ -701,13 +388,8 @@ class PrivacyEditorWindow:
             shape_labels=MASK_SHAPE_LABELS,
             mode_labels=MASK_MODE_LABELS,
             color_options=MASK_COLOR_OPTIONS,
-            defaults={
-                "auto_ocr": False,
-                "mask_mode": DEFAULT_MASK_MODE,
-                "mask_color": DEFAULT_MASK_COLOR,
-                "mask_shape": DEFAULT_MASK_SHAPE,
-            },
-            valid_hex_fn=_is_valid_hex_color,
+            defaults=get_default_prefs(),
+            valid_hex_fn=is_valid_hex_color,
             theme=self.theme,
         )
         if not self._is_closed and self.root.winfo_exists():
@@ -724,7 +406,7 @@ class PrivacyEditorWindow:
         self.mask_color_var.set(dlg.result["mask_color"])
         self.auto_ocr_enabled = dlg.result["auto_ocr"]
 
-        _save_prefs(
+        save_prefs(
             {
                 "auto_ocr": self.auto_ocr_enabled,
                 "mask_mode": self.mode_var.get(),
@@ -742,67 +424,44 @@ class PrivacyEditorWindow:
                 and not self.rects
                 and not self.pending_rects
         ):
-            self._start_ocr_detection()
+            self.ocr_controller.start(self.original_image)
 
     def _sync_status_badges(self) -> None:
-        self.shape_badge.set_text(MASK_SHAPE_LABELS.get(self.mask_shape, self.mask_shape))
         cur_mode = self.mode_var.get()
-        self.mode_badge.set_text(MASK_MODE_LABELS.get(cur_mode, cur_mode))
-
-        if cur_mode == "solid":
-            col = self.mask_color_var.get().upper()
-            self.color_badge.set_text(col)
-            self.color_badge.set_palette(
-                bg_hex=col,
-                hover_hex=col,
-                fg_hex=pick_contrasting_fg_hex(col, self.theme.text_primary, "#FFFFFF"),
-                border_hex="#EED6B5",
-            )
-            if not self.color_badge.winfo_manager():
-                self.color_badge.pack(side=tk.LEFT, padx=2, before=self._toolbar_sep_after_badges)
-        elif self.color_badge.winfo_manager():
-            self.color_badge.pack_forget()
+        self.toolbar.sync_badges(
+            shape_label=MASK_SHAPE_LABELS.get(self.mask_shape, self.mask_shape),
+            mode=cur_mode,
+            mode_label=MASK_MODE_LABELS.get(cur_mode, cur_mode),
+            color_hex=self.mask_color_var.get(),
+        )
 
     def _bind_shortcuts(self) -> None:
-        self.root.bind("<Control-z>", self._on_undo_shortcut)
-        self.root.bind("<Control-Z>", self._on_undo_shortcut)
+        self.root.bind("<Control-z>", lambda _e: None if self._ocr_running else self._undo())
+        self.root.bind("<Control-Z>", lambda _e: None if self._ocr_running else self._undo())
         self.root.bind("<Delete>", self._on_delete_shortcut)
         self.root.bind("<BackSpace>", self._on_delete_shortcut)
         self.root.bind("<Return>", self._on_enter_shortcut)
         self.root.bind("<Escape>", self._on_escape_shortcut)
 
-    def _on_undo_shortcut(self, _event: Any = None) -> None:
-        if not self._ocr_running:
-            self._undo()
-
     def _on_delete_shortcut(self, _event: Any = None) -> None:
         if self._ocr_running:
             return
-        if self.selected_arrow_idx is not None and 0 <= self.selected_arrow_idx < len(self.arrows):
-            self._push_undo()
-            self.arrows.pop(self.selected_arrow_idx)
-            self.selected_arrow_idx = None
-            self._render(force_image=True)
-            return
-        if self.selected_text_idx is not None and 0 <= self.selected_text_idx < len(self.texts):
-            self._push_undo()
-            self.texts.pop(self.selected_text_idx)
-            self.selected_text_idx = None
-            self._render(force_image=True)
-            return
-        if self.selected_box_idx is not None and 0 <= self.selected_box_idx < len(self.boxes):
-            self._push_undo()
-            self.boxes.pop(self.selected_box_idx)
-            self.selected_box_idx = None
-            self._render(force_image=True)
-            return
-        if self.selected_pending_idx is not None and 0 <= self.selected_pending_idx < len(self.pending_rects):
-            self._push_undo()
-            self.pending_rects.pop(self.selected_pending_idx)
-            self.selected_pending_idx = None
-            self._sync_pending_ui()
-            self._render(force_image=True)
-            return
+        for seq_attr, sel_attr in (
+                ("arrows", "selected_arrow_idx"),
+                ("texts", "selected_text_idx"),
+                ("boxes", "selected_box_idx"),
+                ("pending_rects", "selected_pending_idx"),
+        ):
+            items = getattr(self, seq_attr)
+            sel_idx = getattr(self, sel_attr)
+            if sel_idx is not None and 0 <= sel_idx < len(items):
+                self._push_undo()
+                items.pop(sel_idx)
+                setattr(self, sel_attr, None)
+                self._sync_toolbar_state()
+                self._render(force_image=True)
+                return
+
         if not self.rects:
             return
         idx = (
@@ -826,15 +485,18 @@ class PrivacyEditorWindow:
         if self.drag_start is not None:
             self.drag_start = None
             self._clear_temp_shapes()
-        if (
-                self.moving_rect_idx is not None
-                or self.moving_pending_idx is not None
-                or self.moving_box_idx is not None
-                or self.moving_text_idx is not None
-                or self.moving_arrow_idx is not None
-                or self.resizing_box_idx is not None
-                or self.resizing_text_idx is not None
-                or self.resizing_text_edge_idx is not None
+        if any(
+                x is not None
+                for x in (
+                        self.moving_rect_idx,
+                        self.moving_pending_idx,
+                        self.moving_box_idx,
+                        self.moving_text_idx,
+                        self.moving_arrow_idx,
+                        self.resizing_box_idx,
+                        self.resizing_text_idx,
+                        self.resizing_text_edge_idx,
+                )
         ):
             was_pushed = self.move_pushed_undo or self.resize_pushed_undo
             self._clear_moving_state()
@@ -842,7 +504,7 @@ class PrivacyEditorWindow:
             self._geom_dirty_during_drag = False
             if was_pushed and self.undo_stack:
                 self.rects, self.boxes, self.texts, self.arrows, self.pending_rects = self.undo_stack.pop()
-                self._sync_pending_ui()
+                self._sync_toolbar_state()
                 self._render(force_image=True)
                 return
         if self.pending_rects and self.selected_pending_idx is None:
@@ -850,88 +512,15 @@ class PrivacyEditorWindow:
             self.pending_rects = []
             self.hover_pending_close_idx = None
             self.pressed_pending_close_idx = None
-            self._sync_pending_ui()
+            self._sync_toolbar_state()
             self._render(force_image=True)
             return
         self._clear_selection()
         self._render(force_image=False)
 
-    def _set_ocr_lock_state(self, locked: bool) -> None:
-        for btn in self._locked_buttons:
-            btn.set_disabled(locked)
-        if not locked:
-            self._sync_image_availability_state()
-        if locked:
-            self.drag_start = None
-            self._clear_moving_state()
-            self._clear_resizing_state()
-            self._geom_dirty_during_drag = False
-            self.pressed_close_idx = None
-            self.hover_close_idx = None
-            self.pressed_pending_close_idx = None
-            self.hover_pending_close_idx = None
-            self._clear_temp_shapes()
-            self.canvas.configure(cursor="watch")
-        else:
-            self.canvas.configure(cursor="crosshair")
-
-    def _start_ocr_button_animation(self) -> None:
-        self._stop_ocr_button_animation()
-        self._ocr_anim_idx = 0
-        self.ocr_btn.set_active(True)
-        self.ocr_btn.set_disabled(True)
-        self._tick_ocr_button_animation()
-
-    def _tick_ocr_button_animation(self) -> None:
-        self._ocr_anim_after_id = None
-        if self._is_closed or not self._ocr_running:
-            return
-        frame = self._OCR_SPINNER_FRAMES[self._ocr_anim_idx % len(self._OCR_SPINNER_FRAMES)]
-        self._ocr_anim_idx += 1
-        self.ocr_btn.set_text(frame)
-        try:
-            self._ocr_anim_after_id = self.root.after(220, self._tick_ocr_button_animation)
-        except tk.TclError:
-            self._ocr_anim_after_id = None
-
-    def _stop_ocr_button_animation(self) -> None:
-        if self._ocr_anim_after_id is not None:
-            try:
-                self.root.after_cancel(self._ocr_anim_after_id)
-            except tk.TclError:
-                pass
-            self._ocr_anim_after_id = None
-        if not self._is_closed:
-            try:
-                self.ocr_btn.set_active(False)
-                self.ocr_btn.set_text("一键 OCR 打码")
-                self._sync_image_availability_state()
-            except tk.TclError:
-                pass
-
-    def _on_manual_ocr_click(self) -> None:
-        if not self._ocr_running:
-            self._start_ocr_detection()
-
-    def _start_ocr_detection(self) -> None:
-        if self._is_closed or self._ocr_running:
-            return
-        if self.detector is None:
-            self.detector = PrivacyDetector()
-        self._detect_seq += 1
-        seq = self._detect_seq
-        snapshot_img = self.original_image.copy()
-        self._ocr_running = True
-        self._set_ocr_lock_state(True)
-        self._start_ocr_button_animation()
-        threading.Thread(target=self._detect_worker, args=(seq, snapshot_img), daemon=True).start()
-
     def _load_source_image(self, image: Image.Image, has_image: bool = True) -> None:
-        self._detect_seq += 1
-        self._ocr_running = False
         self.has_image = bool(has_image)
-        self._stop_ocr_button_animation()
-        self._set_ocr_lock_state(False)
+        self.ocr_controller.invalidate_and_reset()
 
         self.original_image = image.convert("RGB")
         self.rects = []
@@ -950,17 +539,23 @@ class PrivacyEditorWindow:
         self.pressed_pending_close_idx = None
         self.hover_pending_close_idx = None
         self._clear_temp_shapes()
-        self._sync_pending_ui()
+        self._sync_toolbar_state()
 
-        avail_w = max(200,
-                      self.canvas_wrap.winfo_width() - self.TOOLBAR_OUTER_PAD * 2) if self.canvas_wrap.winfo_width() > 1 else 1120
-        avail_h = max(160,
-                      self.canvas_wrap.winfo_height() - self.TOOLBAR_OUTER_PAD * 2) if self.canvas_wrap.winfo_height() > 1 else 700
+        avail_w = (
+            max(200, self.canvas_wrap.winfo_width() - self.TOOLBAR_OUTER_PAD * 2)
+            if self.canvas_wrap.winfo_width() > 1
+            else 1120
+        )
+        avail_h = (
+            max(160, self.canvas_wrap.winfo_height() - self.TOOLBAR_OUTER_PAD * 2)
+            if self.canvas_wrap.winfo_height() > 1
+            else 700
+        )
         self._recompute_display_geometry(avail_w=avail_w, avail_h=avail_h)
         self._render(force_image=True)
 
         if self.has_image and self.auto_ocr_enabled:
-            self._start_ocr_detection()
+            self.ocr_controller.start(self.original_image)
 
     def _capture_new_region(self) -> None:
         if self._is_closed or self._ocr_running:
@@ -1021,34 +616,7 @@ class PrivacyEditorWindow:
         self.selected_text_idx = len(self.texts) - 1
         self._render(force_image=True)
 
-    def _detect_worker(self, seq: int, target_image: Image.Image) -> None:
-        new_rects: List[Rect] = []
-        try:
-            if self._is_closed or seq != self._detect_seq:
-                return
-            detector = self.detector or PrivacyDetector()
-            if self._is_closed or seq != self._detect_seq:
-                return
-            detected = detector.detect(target_image)
-            new_rects = [(x1, y1, x2, y2) for (x1, y1, x2, y2, _) in detected]
-        except (OSError, RuntimeError, ValueError, TypeError) as exc:
-            logger.warning("OCR detection failed (seq=%s): %s", seq, exc)
-            new_rects = []
-        finally:
-            try:
-                if not self._is_closed and self.root.winfo_exists():
-                    self.root.after(0, partial(self._apply_detected_rects, seq, new_rects))
-            except tk.TclError:
-                pass
-
-    def _apply_detected_rects(self, seq: int, detected_rects: List[Rect]) -> None:
-        if seq != self._detect_seq:
-            return
-        self._ocr_running = False
-        self._stop_ocr_button_animation()
-        if self._is_closed or not self.root.winfo_exists():
-            return
-        self._set_ocr_lock_state(False)
+    def _apply_detected_rects(self, detected_rects: List[Rect]) -> None:
         if detected_rects:
             self._push_undo()
             merged = list(self.pending_rects)
@@ -1063,7 +631,7 @@ class PrivacyEditorWindow:
                 self.pending_rects = merged
                 self.hover_pending_close_idx = None
                 self.pressed_pending_close_idx = None
-                self._sync_pending_ui()
+                self._sync_toolbar_state()
             elif self.undo_stack:
                 self.undo_stack.pop()
         self._render(force_image=True)
@@ -1085,7 +653,7 @@ class PrivacyEditorWindow:
         self._clear_selection()
         if self.rects:
             self.selected_idx = len(self.rects) - 1
-        self._sync_pending_ui()
+        self._sync_toolbar_state()
         self._render(force_image=True)
 
     def _push_undo(self) -> None:
@@ -1106,7 +674,7 @@ class PrivacyEditorWindow:
         self.hover_pending_close_idx = None
         self.pressed_pending_close_idx = None
         self._clear_selection()
-        self._sync_pending_ui()
+        self._sync_toolbar_state()
         self._render(force_image=True)
 
     def _clear_all(self) -> None:
@@ -1121,7 +689,7 @@ class PrivacyEditorWindow:
         self.hover_pending_close_idx = None
         self.pressed_pending_close_idx = None
         self._clear_selection()
-        self._sync_pending_ui()
+        self._sync_toolbar_state()
         self._render(force_image=True)
 
     def _to_orig_coords(self, cx: int, cy: int) -> Tuple[int, int]:
@@ -1138,179 +706,52 @@ class PrivacyEditorWindow:
             max(0, min(self.disp_h, int(max(y1, y2) * self.scale))),
         )
 
-    @staticmethod
-    def _rect_corners(x1: float, y1: float, x2: float, y2: float) -> Dict[CornerName, Tuple[float, float]]:
-        return {"nw": (x1, y1), "ne": (x2, y1), "se": (x2, y2), "sw": (x1, y2)}
-
-    @staticmethod
-    def _find_edge_at_disp(
-            cx: float, cy: float, x1: float, y1: float, x2: float, y2: float, tol: float = EDGE_HIT_TOLERANCE
-    ) -> Optional[EdgeName]:
-        if x1 - tol <= cx <= x2 + tol:
-            if abs(cy - y1) <= tol:
-                return "n"
-            if abs(cy - y2) <= tol:
-                return "s"
-        if y1 - tol <= cy <= y2 + tol:
-            if abs(cx - x1) <= tol:
-                return "w"
-            if abs(cx - x2) <= tol:
-                return "e"
-        return None
-
-    @staticmethod
-    def _corner_cursor(corner: CornerName) -> str:
-        return "size_nw_se" if corner in ("nw", "se") else "size_ne_sw"
-
-    @staticmethod
-    def _edge_cursor(edge: EdgeName) -> str:
-        return "sb_v_double_arrow" if edge in ("n", "s") else "sb_h_double_arrow"
-
-    @staticmethod
-    def _compute_corner_resized_rect(
-            cx_orig: int,
-            cy_orig: int,
-            anchor_orig: Tuple[int, int],
-            corner: CornerName,
-            min_w: int,
-            min_h: int,
-            img_w: int,
-            img_h: int,
-    ) -> Tuple[int, int, int, int]:
-        ax, ay = anchor_orig
-        if corner == "nw":
-            nx1, ny1, nx2, ny2 = min(cx_orig, ax - min_w), min(cy_orig, ay - min_h), ax, ay
-        elif corner == "ne":
-            nx1, ny1, nx2, ny2 = ax, min(cy_orig, ay - min_h), max(cx_orig, ax + min_w), ay
-        elif corner == "se":
-            nx1, ny1, nx2, ny2 = ax, ay, max(cx_orig, ax + min_w), max(cy_orig, ay + min_h)
-        else:
-            nx1, ny1, nx2, ny2 = min(cx_orig, ax - min_w), ay, ax, max(cy_orig, ay + min_h)
-
-        max_x1 = max(0, img_w - min_w)
-        max_y1 = max(0, img_h - min_h)
-        nx1 = max(0, min(max_x1, int(nx1)))
-        ny1 = max(0, min(max_y1, int(ny1)))
-        nx2 = max(nx1 + min_w, min(img_w, int(nx2)))
-        ny2 = max(ny1 + min_h, min(img_h, int(ny2)))
-        return nx1, ny1, nx2, ny2
-
-    @staticmethod
-    def _find_reverse_match(items: List[Any], predicate: Callable[[int, Any], bool]) -> int:
-        for idx in range(len(items) - 1, -1, -1):
-            if predicate(idx, items[idx]):
-                return idx
-        return -1
-
-    def _point_in_shaped_rect(self, ox: int, oy: int, rect: Rect) -> bool:
-        x1, y1, x2, y2 = rect
-        left, right = sorted((x1, x2))
-        top, bottom = sorted((y1, y2))
-        if self.mask_shape in ("ellipse", "circle"):
-            cx, cy = (left + right) / 2.0, (top + bottom) / 2.0
-            rx, ry = max(1.0, (right - left) / 2.0), max(1.0, (bottom - top) / 2.0)
-            return ((ox - cx) / rx) ** 2 + ((oy - cy) / ry) ** 2 <= 1.0
-        return left <= ox <= right and top <= oy <= bottom
-
     def _find_button_at_disp(
             self,
             cx: int,
             cy: int,
             items: List[Rect],
-            bounds_getter: Callable[[int, int, int, int], Optional[Tuple[int, int, int, int]]],
+            bounds_getter: Any,
     ) -> int:
         def _hit(_idx: int, rect: Rect) -> bool:
             btn_bounds = bounds_getter(*self._get_disp_rect_bounds(rect))
             return bool(btn_bounds and btn_bounds[0] <= cx <= btn_bounds[2] and btn_bounds[1] <= cy <= btn_bounds[3])
 
-        return self._find_reverse_match(items, _hit)
+        return find_reverse_match(items, _hit)
 
     def _get_box_disp_bounds(self, b: BoxAnnotation) -> Tuple[float, float, float, float]:
-        return min(b.x1, b.x2) * self.scale, min(b.y1, b.y2) * self.scale, max(b.x1, b.x2) * self.scale, max(b.y1,
-                                                                                                             b.y2) * self.scale
+        return (
+            min(b.x1, b.x2) * self.scale,
+            min(b.y1, b.y2) * self.scale,
+            max(b.x1, b.x2) * self.scale,
+            max(b.y1, b.y2) * self.scale,
+        )
 
     def _find_clicked_box_index(self, ox: int, oy: int) -> int:
-        return self._find_reverse_match(
+        return find_reverse_match(
             self.boxes,
-            lambda _idx, b: (
-                    min(b.x1, b.x2) <= ox <= max(b.x1, b.x2) and min(b.y1, b.y2) <= oy <= max(b.y1, b.y2)
-            ),
+            lambda _idx, b: min(b.x1, b.x2) <= ox <= max(b.x1, b.x2) and min(b.y1, b.y2) <= oy <= max(b.y1, b.y2),
         )
 
     def _get_text_disp_bounds(self, item: TextAnnotation) -> Tuple[float, float, float, float]:
-        ox1, oy1, ox2, oy2 = _get_text_bounds_orig(item)
+        ox1, oy1, ox2, oy2 = get_text_bounds_orig(item)
         return ox1 * self.scale, oy1 * self.scale, ox2 * self.scale, oy2 * self.scale
 
     def _find_clicked_text_index(self, ox: int, oy: int) -> int:
         def _hit(_idx: int, item: TextAnnotation) -> bool:
-            x1, y1, x2, y2 = _get_text_bounds_orig(item)
+            x1, y1, x2, y2 = get_text_bounds_orig(item)
             return x1 - 4 <= ox <= x2 + 4 and y1 - 4 <= oy <= y2 + 4
 
-        return self._find_reverse_match(self.texts, _hit)
-
-    @staticmethod
-    def _point_to_segment_dist(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> float:
-        vx, vy = x2 - x1, y2 - y1
-        wx, wy = px - x1, py - y1
-        seg_len_sq = vx * vx + vy * vy
-        if seg_len_sq <= 1e-6:
-            return math.hypot(px - x1, py - y1)
-        t = max(0.0, min(1.0, (wx * vx + wy * vy) / seg_len_sq))
-        return math.hypot(px - (x1 + t * vx), py - (y1 + t * vy))
+        return find_reverse_match(self.texts, _hit)
 
     def _find_clicked_arrow_index(self, ox: int, oy: int) -> int:
         threshold = max(8.0, 12.0 / max(0.1, self.scale))
-        return self._find_reverse_match(
+        return find_reverse_match(
             self.arrows,
-            lambda _idx, arr: self._point_to_segment_dist(ox, oy, arr.x1, arr.y1, arr.x2, arr.y2) <= threshold,
+            lambda _idx, arr: point_to_segment_dist(ox, oy, arr.x1, arr.y1, arr.x2, arr.y2) <= threshold,
         )
 
     def _get_close_button_bounds(self, dx1: int, dy1: int, dx2: int, dy2: int) -> Optional[Tuple[int, int, int, int]]:
-        btn_size = min(self.CLOSE_BTN_MAX, (dy2 - dy1) - self.CLOSE_V_PAD * 2, (dx2 - dx1) - self.CLOSE_RIGHT_PAD * 2)
-        if btn_size < self.CLOSE_BTN_MIN:
-            return None
-        bx2 = dx2 - self.CLOSE_RIGHT_PAD
-        bx1 = bx2 - btn_size
-        cy = (dy1 + dy2) // 2
-        by1 = cy - btn_size // 2
-        by2 = by1 + btn_size
-        if bx1 < dx1 or by1 < dy1 + self.CLOSE_V_PAD or by2 > dy2 - self.CLOSE_V_PAD:
-            return None
-        return bx1, by1, bx2, by2
-
-    @staticmethod
-    def _rects_overlap(a: Tuple[float, float, float, float], b: Tuple[float, float, float, float]) -> bool:
-        return not (a[2] <= b[0] or a[0] >= b[2] or a[3] <= b[1] or a[1] >= b[3])
-
-    def _is_close_button_occluded_by_upper(
-            self,
-            idx: int,
-            btn_bounds: Tuple[int, int, int, int],
-            drawn_upper_btns: List[Tuple[int, int, int, int]],
-    ) -> bool:
-        bx1, by1, bx2, by2 = btn_bounds
-        btn_box = (float(bx1), float(by1), float(bx2), float(by2))
-        if any(self._rects_overlap(btn_box, tuple(map(float, u))) for u in drawn_upper_btns):
-            return True
-        for upper_idx in range(idx + 1, len(self.rects)):
-            udx1, udy1, udx2, udy2 = self._get_disp_rect_bounds(self.rects[upper_idx])
-            if udx2 <= udx1 or udy2 <= udy1:
-                continue
-            if self.mask_shape in ("ellipse", "circle"):
-                cx, cy = (udx1 + udx2) / 2.0, (udy1 + udy2) / 2.0
-                rx, ry = max(1.0, (udx2 - udx1) / 2.0), max(1.0, (udy2 - udy1) / 2.0)
-                pts = [(bx1, by1), (bx2, by1), (bx1, by2), (bx2, by2), ((bx1 + bx2) / 2.0, (by1 + by2) / 2.0)]
-                if any(((px - cx) / rx) ** 2 + ((py - cy) / ry) ** 2 <= 1.0 for px, py in pts):
-                    return True
-            elif self._rects_overlap(btn_box, (float(udx1), float(udy1), float(udx2), float(udy2))):
-                return True
-        return False
-
-    def _find_clicked_close_button_index(self, cx: int, cy: int) -> int:
-        return self._find_button_at_disp(cx, cy, self.rects, self._get_close_button_bounds)
-
-    def _get_pending_close_button_bounds(self, dx1: int, dy1: int, dx2: int, dy2: int) -> Optional[
-        Tuple[int, int, int, int]]:
         btn_size = min(
             self.CLOSE_BTN_MAX,
             (dy2 - dy1) - self.CLOSE_V_PAD * 2,
@@ -1327,14 +768,47 @@ class PrivacyEditorWindow:
             return None
         return bx1, by1, bx2, by2
 
+    def _is_close_button_occluded_by_upper(
+            self,
+            idx: int,
+            btn_bounds: Tuple[int, int, int, int],
+            drawn_upper_btns: List[Tuple[int, int, int, int]],
+    ) -> bool:
+        bx1, by1, bx2, by2 = btn_bounds
+        btn_box = (float(bx1), float(by1), float(bx2), float(by2))
+        if any(rects_overlap(btn_box, tuple(map(float, u))) for u in drawn_upper_btns):
+            return True
+        for upper_idx in range(idx + 1, len(self.rects)):
+            udx1, udy1, udx2, udy2 = self._get_disp_rect_bounds(self.rects[upper_idx])
+            if udx2 <= udx1 or udy2 <= udy1:
+                continue
+            if self.mask_shape in ("ellipse", "circle"):
+                cx, cy = (udx1 + udx2) / 2.0, (udy1 + udy2) / 2.0
+                rx, ry = max(1.0, (udx2 - udx1) / 2.0), max(1.0, (udy2 - udy1) / 2.0)
+                pts = [(bx1, by1), (bx2, by1), (bx1, by2), (bx2, by2), ((bx1 + bx2) / 2.0, (by1 + by2) / 2.0)]
+                if any(((px - cx) / rx) ** 2 + ((py - cy) / ry) ** 2 <= 1.0 for px, py in pts):
+                    return True
+            elif rects_overlap(btn_box, (float(udx1), float(udy1), float(udx2), float(udy2))):
+                return True
+        return False
+
+    def _find_clicked_close_button_index(self, cx: int, cy: int) -> int:
+        return self._find_button_at_disp(cx, cy, self.rects, self._get_close_button_bounds)
+
     def _find_clicked_pending_close_button_index(self, cx: int, cy: int) -> int:
-        return self._find_button_at_disp(cx, cy, self.pending_rects, self._get_pending_close_button_bounds)
+        return self._find_button_at_disp(cx, cy, self.pending_rects, self._get_close_button_bounds)
 
     def _find_clicked_pending_rect_index(self, ox: int, oy: int) -> int:
-        return self._find_reverse_match(self.pending_rects, lambda _idx, r: self._point_in_shaped_rect(ox, oy, r))
+        return find_reverse_match(
+            self.pending_rects,
+            lambda _idx, r: point_in_shaped_rect(ox, oy, r, self.mask_shape),
+        )
 
     def _find_clicked_rect_index(self, ox: int, oy: int) -> int:
-        return self._find_reverse_match(self.rects, lambda _idx, r: self._point_in_shaped_rect(ox, oy, r))
+        return find_reverse_match(
+            self.rects,
+            lambda _idx, r: point_in_shaped_rect(ox, oy, r, self.mask_shape),
+        )
 
     def _on_double_click(self, event: Any = None) -> None:
         if self._ocr_running or event is None:
@@ -1361,11 +835,19 @@ class PrivacyEditorWindow:
         if (
                 self._ocr_running
                 or self.drag_start is not None
-                or any(x is not None for x in (
-                self.moving_rect_idx, self.moving_pending_idx, self.moving_box_idx, self.moving_text_idx,
-                self.moving_arrow_idx,
-                self.resizing_box_idx, self.resizing_text_idx, self.resizing_text_edge_idx
-        ))
+                or any(
+            x is not None
+            for x in (
+                    self.moving_rect_idx,
+                    self.moving_pending_idx,
+                    self.moving_box_idx,
+                    self.moving_text_idx,
+                    self.moving_arrow_idx,
+                    self.resizing_box_idx,
+                    self.resizing_text_idx,
+                    self.resizing_text_edge_idx,
+            )
+        )
                 or event is None
         ):
             return
@@ -1386,29 +868,32 @@ class PrivacyEditorWindow:
 
         if self.selected_box_idx is not None and 0 <= self.selected_box_idx < len(self.boxes):
             dx1, dy1, dx2, dy2 = self._get_box_disp_bounds(self.boxes[self.selected_box_idx])
-            corner = _find_corner_at_disp(event.x, event.y, self._rect_corners(dx1, dy1, dx2, dy2))
+            corner = find_corner_at_disp(event.x, event.y, rect_corners(dx1, dy1, dx2, dy2))
             if corner is not None:
-                self.canvas.configure(cursor=self._corner_cursor(corner))
+                self.canvas.configure(cursor=corner_cursor(corner))
                 return
 
         if self.selected_text_idx is not None and 0 <= self.selected_text_idx < len(self.texts):
             dx1, dy1, dx2, dy2 = self._get_text_disp_bounds(self.texts[self.selected_text_idx])
-            corner = _find_corner_at_disp(event.x, event.y, self._rect_corners(dx1 - 3, dy1 - 3, dx2 + 3, dy2 + 3))
+            corner = find_corner_at_disp(event.x, event.y, rect_corners(dx1 - 3, dy1 - 3, dx2 + 3, dy2 + 3))
             if corner is not None:
-                self.canvas.configure(cursor=self._corner_cursor(corner))
+                self.canvas.configure(cursor=corner_cursor(corner))
                 return
-            edge = self._find_edge_at_disp(event.x, event.y, dx1, dy1, dx2, dy2)
+            edge = find_edge_at_disp(event.x, event.y, dx1, dy1, dx2, dy2)
             if edge is not None:
-                self.canvas.configure(cursor=self._edge_cursor(edge))
+                self.canvas.configure(cursor=edge_cursor(edge))
                 return
 
         ox, oy = self._to_orig_coords(event.x, event.y)
-        if any(fn(ox, oy) != -1 for fn in (
-                self._find_clicked_text_index,
-                self._find_clicked_arrow_index,
-                self._find_clicked_box_index,
-                self._find_clicked_pending_rect_index,
-        )):
+        if any(
+                fn(ox, oy) != -1
+                for fn in (
+                        self._find_clicked_text_index,
+                        self._find_clicked_arrow_index,
+                        self._find_clicked_box_index,
+                        self._find_clicked_pending_rect_index,
+                )
+        ):
             self.canvas.configure(cursor="fleur")
             return
         hit = self._find_clicked_rect_index(ox, oy)
@@ -1440,7 +925,7 @@ class PrivacyEditorWindow:
         if self.selected_box_idx is not None and 0 <= self.selected_box_idx < len(self.boxes):
             b = self.boxes[self.selected_box_idx]
             dx1, dy1, dx2, dy2 = self._get_box_disp_bounds(b)
-            corner = _find_corner_at_disp(event.x, event.y, self._rect_corners(dx1, dy1, dx2, dy2))
+            corner = find_corner_at_disp(event.x, event.y, rect_corners(dx1, dy1, dx2, dy2))
             if corner is not None:
                 min_x, max_x = min(b.x1, b.x2), max(b.x1, b.x2)
                 min_y, max_y = min(b.y1, b.y2), max(b.y1, b.y2)
@@ -1458,9 +943,9 @@ class PrivacyEditorWindow:
         if self.selected_text_idx is not None and 0 <= self.selected_text_idx < len(self.texts):
             item = self.texts[self.selected_text_idx]
             dx1, dy1, dx2, dy2 = self._get_text_disp_bounds(item)
-            corner = _find_corner_at_disp(event.x, event.y, self._rect_corners(dx1 - 3, dy1 - 3, dx2 + 3, dy2 + 3))
+            corner = find_corner_at_disp(event.x, event.y, rect_corners(dx1 - 3, dy1 - 3, dx2 + 3, dy2 + 3))
             if corner is not None:
-                bx1, by1, bx2, by2 = _get_text_bounds_orig(item)
+                bx1, by1, bx2, by2 = get_text_bounds_orig(item)
                 anchor_map = {"nw": (bx2, by2), "ne": (bx1, by2), "se": (bx1, by1), "sw": (bx2, by1)}
                 self._clear_moving_state()
                 self._clear_resizing_state()
@@ -1472,14 +957,14 @@ class PrivacyEditorWindow:
                 self._geom_dirty_during_drag = False
                 return
 
-            edge = self._find_edge_at_disp(event.x, event.y, dx1, dy1, dx2, dy2)
+            edge = find_edge_at_disp(event.x, event.y, dx1, dy1, dx2, dy2)
             if edge is not None:
                 self._clear_moving_state()
                 self._clear_resizing_state()
                 self.drag_start = None
                 self.resizing_text_edge_idx = self.selected_text_idx
                 self.resizing_text_edge = edge
-                self.resizing_text_edge_init_bounds_orig = _get_text_bounds_orig(item)
+                self.resizing_text_edge_init_bounds_orig = get_text_bounds_orig(item)
                 self.resize_pushed_undo = False
                 self._geom_dirty_during_drag = False
                 return
@@ -1551,7 +1036,7 @@ class PrivacyEditorWindow:
             idx = self.resizing_box_idx
             if 0 <= idx < len(self.boxes):
                 cx_orig, cy_orig = self._to_orig_coords(event.x, event.y)
-                nx1, ny1, nx2, ny2 = self._compute_corner_resized_rect(
+                nx1, ny1, nx2, ny2 = compute_corner_resized_rect(
                     cx_orig=cx_orig,
                     cy_orig=cy_orig,
                     anchor_orig=self.resizing_box_anchor_orig,
@@ -1575,7 +1060,7 @@ class PrivacyEditorWindow:
             idx = self.resizing_text_idx
             if 0 <= idx < len(self.texts):
                 cx_orig, cy_orig = self._to_orig_coords(event.x, event.y)
-                nx1, ny1, nx2, ny2 = self._compute_corner_resized_rect(
+                nx1, ny1, nx2, ny2 = compute_corner_resized_rect(
                     cx_orig=cx_orig,
                     cy_orig=cy_orig,
                     anchor_orig=self.resizing_text_anchor_orig,
@@ -1588,7 +1073,11 @@ class PrivacyEditorWindow:
                 self._apply_text_resize_bounds(idx, nx1, ny1, nx2, ny2)
             return
 
-        if self.resizing_text_edge_idx is not None and self.resizing_text_edge is not None and self.resizing_text_edge_init_bounds_orig is not None:
+        if (
+                self.resizing_text_edge_idx is not None
+                and self.resizing_text_edge is not None
+                and self.resizing_text_edge_init_bounds_orig is not None
+        ):
             idx = self.resizing_text_edge_idx
             if 0 <= idx < len(self.texts):
                 cx_orig, cy_orig = self._to_orig_coords(event.x, event.y)
@@ -1656,7 +1145,7 @@ class PrivacyEditorWindow:
                         self._push_undo()
                         self.move_pushed_undo = True
                     item = self.texts[idx]
-                    bx1, by1, bx2, by2 = _get_text_bounds_orig(item)
+                    bx1, by1, bx2, by2 = get_text_bounds_orig(item)
                     bw, bh = max(10, bx2 - bx1), max(10, by2 - by1)
                     item.x = max(0, min(max(0, self.original_image.width - bw), item.x + dx))
                     item.y = max(0, min(max(0, self.original_image.height - bh), item.y + dy))
@@ -1682,7 +1171,8 @@ class PrivacyEditorWindow:
         y1 = max(0, min(self.disp_h, event.y))
 
         if self.active_tool == "box":
-            bx1, by1, bx2, by2 = sorted((x0, x1))[0], sorted((y0, y1))[0], sorted((x0, x1))[1], sorted((y0, y1))[1]
+            bx1, by1 = sorted((x0, x1))[0], sorted((y0, y1))[0]
+            bx2, by2 = sorted((x0, x1))[1], sorted((y0, y1))[1]
             if self.temp_box_id:
                 self.canvas.coords(self.temp_box_id, bx1, by1, bx2, by2)
             else:
@@ -1745,7 +1235,7 @@ class PrivacyEditorWindow:
                         self.selected_pending_idx = None
                     elif self.selected_pending_idx is not None and self.selected_pending_idx > p_idx:
                         self.selected_pending_idx -= 1
-                    self._sync_pending_ui()
+                    self._sync_toolbar_state()
                     self._render(force_image=True)
             return
 
@@ -1769,13 +1259,16 @@ class PrivacyEditorWindow:
                 self._render(force_image=True)
             return
 
-        if any(x is not None for x in (
-                self.moving_box_idx,
-                self.moving_arrow_idx,
-                self.moving_text_idx,
-                self.moving_pending_idx,
-                self.moving_rect_idx,
-        )):
+        if any(
+                x is not None
+                for x in (
+                        self.moving_box_idx,
+                        self.moving_arrow_idx,
+                        self.moving_text_idx,
+                        self.moving_pending_idx,
+                        self.moving_rect_idx,
+                )
+        ):
             dirty = self._geom_dirty_during_drag
             self._clear_moving_state()
             self._geom_dirty_during_drag = False
@@ -1818,7 +1311,6 @@ class PrivacyEditorWindow:
                 self._render(force_image=True)
             return
 
-        # 手动框选打码：直接写入已确认打码区域，无需确认
         left, top, right, bottom = normalize_shape_rect(ox1, oy1, ox2, oy2, self.mask_shape)
         if right - left >= 5 and bottom - top >= 5:
             self._push_undo()
@@ -1841,9 +1333,7 @@ class PrivacyEditorWindow:
         )
 
     def _get_display_image(self, force_image: bool = False) -> Tuple[Image.Image, bool]:
-        active_box_idx = (
-            self.resizing_box_idx if self.resizing_box_idx is not None else self.moving_box_idx
-        )
+        active_box_idx = self.resizing_box_idx if self.resizing_box_idx is not None else self.moving_box_idx
         cache_key = (
             self.mask_shape,
             self.mode_var.get(),
@@ -1890,7 +1380,7 @@ class PrivacyEditorWindow:
         self.canvas.create_image(bx1, by1, anchor=tk.NW, image=icon, tags="mask_overlay")
 
     def _draw_corner_handles(self, dx1: float, dy1: float, dx2: float, dy2: float) -> None:
-        for hx, hy in self._rect_corners(dx1, dy1, dx2, dy2).values():
+        for hx, hy in rect_corners(dx1, dy1, dx2, dy2).values():
             self.canvas.create_rectangle(
                 hx - HANDLE_HALF_SIZE,
                 hy - HANDLE_HALF_SIZE,
@@ -1902,24 +1392,19 @@ class PrivacyEditorWindow:
                 tags="mask_overlay",
             )
 
-    def _draw_empty_canvas_hint(self) -> None:
-        return
-
     def _draw_pending_overlay_item(self, idx: int, rect: Rect) -> None:
         pdx1, pdy1, pdx2, pdy2 = self._get_disp_rect_bounds(rect)
         if idx == self.selected_pending_idx:
             self.canvas.create_rectangle(
-                pdx1, pdy1, pdx2, pdy2,
-                outline="#FFFFFF", width=2, dash=(4, 2), tags="mask_overlay"
+                pdx1, pdy1, pdx2, pdy2, outline="#FFFFFF", width=2, dash=(4, 2), tags="mask_overlay"
             )
-        p_bounds = self._get_pending_close_button_bounds(pdx1, pdy1, pdx2, pdy2)
+        p_bounds = self._get_close_button_bounds(pdx1, pdy1, pdx2, pdy2)
         if p_bounds:
             self._draw_close_button(*p_bounds, hover=(idx == self.hover_pending_close_idx))
 
     def _redraw_overlays_only(self) -> None:
         self.canvas.delete("mask_overlay")
         self._close_icons.clear()
-        self._draw_empty_canvas_hint()
 
         drawn_upper_btns: List[Tuple[int, int, int, int]] = []
         for idx in range(len(self.rects) - 1, -1, -1):
@@ -1961,7 +1446,7 @@ class PrivacyEditorWindow:
 
     def _render(self, force_image: bool = False) -> None:
         total_items = len(self.rects) + len(self.boxes) + len(self.texts) + len(self.arrows)
-        self.count_badge.set_text(f"已标注 {total_items} 处")
+        self.toolbar.set_count_text(f"已标注 {total_items} 处")
 
         display_img, rebuilt = self._get_display_image(force_image=force_image)
         if rebuilt or self.tk_img is None:
