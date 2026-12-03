@@ -1,7 +1,9 @@
 import math
+import os
 import tkinter as tk
 import tkinter.messagebox as messagebox
 from functools import lru_cache
+from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple, Union
 
 from PIL import Image, ImageDraw, ImageFont, ImageTk
@@ -11,19 +13,32 @@ from ui.theme import DEFAULT_THEME, EditorTheme, RgbaColor, hex_to_rgba
 FontType = Union[ImageFont.FreeTypeFont, ImageFont.ImageFont]
 
 
+def _get_windows_fonts_dir() -> Path:
+    windir = os.environ.get("WINDIR") or os.environ.get("SystemRoot") or "C:/Windows"
+    return Path(windir) / "Fonts"
+
+
 @lru_cache(maxsize=32)
 def load_font_cached(size: int, bold: bool = False) -> FontType:
     safe_size = max(8, int(size))
-    candidates = [
-        "C:/Windows/Fonts/msyhbd.ttc" if bold else "C:/Windows/Fonts/msyh.ttc",
-        "C:/Windows/Fonts/simhei.ttf",
-    ]
-    for path in candidates:
+    fonts_dir = _get_windows_fonts_dir()
+    font_files = (
+        ("msyhbd.ttc", "simhei.ttf", "msyh.ttc", "simsun.ttc", "arialbd.ttf", "arial.ttf")
+        if bold
+        else ("msyh.ttc", "simhei.ttf", "simsun.ttc", "arial.ttf")
+    )
+    for name in font_files:
+        candidate = fonts_dir / name
+        if not candidate.exists():
+            continue
         try:
-            return ImageFont.truetype(path, size=safe_size)
+            return ImageFont.truetype(str(candidate), size=safe_size)
         except OSError:
             continue
-    return ImageFont.load_default()
+    try:
+        return ImageFont.load_default(size=safe_size)
+    except TypeError:
+        return ImageFont.load_default()
 
 
 def _draw_round_caps_line(
@@ -710,15 +725,28 @@ class SettingsDialog(tk.Toplevel):
 
         self._sync_color_section_visibility()
         self.bind("<Escape>", lambda _e: self.destroy())
-        self.update_idletasks()
-        ref_w = parent.winfo_width() if parent is not None else 0
-        ref_h = parent.winfo_height() if parent is not None else 0
-        ref_x = parent.winfo_rootx() if parent is not None else 0
-        ref_y = parent.winfo_rooty() if parent is not None else 0
-        px = ref_x + max(0, (ref_w - self.winfo_width()) // 2)
-        py = ref_y + max(0, (ref_h - self.winfo_height()) // 2)
-        self.geometry(f"+{px}+{py}")
+        self._center_dialog(parent)
         self.wait_window()
+
+    def _center_dialog(self, parent: Optional[tk.Misc]) -> None:
+        self.update_idletasks()
+        win_w = max(1, self.winfo_width())
+        win_h = max(1, self.winfo_height())
+        scr_w = max(win_w, self.winfo_screenwidth())
+        scr_h = max(win_h, self.winfo_screenheight())
+        if parent is not None and parent.winfo_exists():
+            ref_w = parent.winfo_width()
+            ref_h = parent.winfo_height()
+            ref_x = parent.winfo_rootx()
+            ref_y = parent.winfo_rooty()
+            px = ref_x + (ref_w - win_w) // 2
+            py = ref_y + (ref_h - win_h) // 2
+        else:
+            px = (scr_w - win_w) // 2
+            py = (scr_h - win_h) // 2
+        clamped_x = max(0, min(scr_w - win_w, px))
+        clamped_y = max(0, min(scr_h - win_h, py))
+        self.geometry(f"+{clamped_x}+{clamped_y}")
 
     def _sync_color_section_visibility(self) -> None:
         if self._mode_var.get() == "solid":

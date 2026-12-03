@@ -1,10 +1,9 @@
 import json
+import os
 from pathlib import Path
 from typing import Any, Dict, Tuple
 
 from PIL import Image, ImageDraw, ImageFont
-
-_PREFS_PATH = Path.home() / ".privacy_masker_prefs.json"
 
 DEFAULT_MASK_MODE = "solid"
 DEFAULT_MASK_COLOR = "#000000"
@@ -37,6 +36,16 @@ MASK_COLOR_OPTIONS: Tuple[Tuple[str, str], ...] = (
     ("灰", "#475569"),
     ("蓝", "#1D4ED8"),
 )
+
+
+def _resolve_prefs_path() -> Path:
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        return Path(appdata) / "PrivacyBlur" / "prefs.json"
+    return Path.home() / ".privacy_masker_prefs.json"
+
+
+_PREFS_PATH = _resolve_prefs_path()
 
 
 def is_valid_hex_color(value: str) -> bool:
@@ -80,26 +89,38 @@ def load_prefs() -> Dict[str, Any]:
 
 
 def save_prefs(prefs: Dict[str, Any]) -> None:
-    try:
-        clean_payload = {
-            "auto_ocr": bool(prefs.get("auto_ocr", False)),
-            "auto_clipboard": bool(prefs.get("auto_clipboard", False)),
-            "mask_mode": prefs.get("mask_mode", DEFAULT_MASK_MODE),
-            "mask_color": prefs.get("mask_color", DEFAULT_MASK_COLOR),
-            "mask_shape": prefs.get("mask_shape", DEFAULT_MASK_SHAPE),
-        }
-        _PREFS_PATH.write_text(json.dumps(clean_payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    except OSError:
-        pass
+    clean_payload = {
+        "auto_ocr": bool(prefs.get("auto_ocr", False)),
+        "auto_clipboard": bool(prefs.get("auto_clipboard", False)),
+        "mask_mode": prefs.get("mask_mode", DEFAULT_MASK_MODE),
+        "mask_color": prefs.get("mask_color", DEFAULT_MASK_COLOR),
+        "mask_shape": prefs.get("mask_shape", DEFAULT_MASK_SHAPE),
+    }
+    candidates = [_PREFS_PATH, Path.home() / ".privacy_masker_prefs.json"]
+    for target in candidates:
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps(clean_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            return
+        except OSError:
+            continue
 
 
 def _load_sample_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    for font_name in ("msyh.ttc", "simhei.ttf", "arial.ttf"):
+    windir = os.environ.get("WINDIR") or os.environ.get("SystemRoot") or "C:/Windows"
+    fonts_dir = Path(windir) / "Fonts"
+    for font_name in ("msyh.ttc", "simhei.ttf", "simsun.ttc", "arial.ttf"):
+        candidate = fonts_dir / font_name
+        if not candidate.exists():
+            continue
         try:
-            return ImageFont.truetype(font_name, size=size)
+            return ImageFont.truetype(str(candidate), size=size)
         except OSError:
             continue
-    return ImageFont.load_default()
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
 
 
 def create_opaque_sample_image(width: int = 960, height: int = 580) -> Image.Image:
