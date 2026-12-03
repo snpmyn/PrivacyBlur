@@ -57,6 +57,7 @@ from core.preferences import (
 )
 from core.screen_capture import capture_screen_region
 from ui.theme import DEFAULT_THEME, EditorTheme
+from ui.toast import ToastBanner
 from ui.toolbar_view import EditorToolbar
 from ui.widgets import SettingsDialog, render_close_icon_cached
 
@@ -154,6 +155,11 @@ class PrivacyEditorWindow:
 
         self._resize_after_id: Optional[str] = None
         self._is_closed: bool = False
+        self.toast = ToastBanner(
+            self.root,
+            duration_ms=1300,
+            glow_hex=self.theme.selected_box_color,
+        )
 
         self.ocr_controller = OcrTaskController(
             root=self.root,
@@ -169,6 +175,7 @@ class PrivacyEditorWindow:
         self.root.bind("<Configure>", self._on_root_configure, add="+")
 
         self._build_ui()
+        self.toast.set_anchor_widget(self.canvas)
         self._bind_shortcuts()
         self._sync_status_badges()
         self.toolbar.sync_tools(self.active_tool)
@@ -182,6 +189,14 @@ class PrivacyEditorWindow:
     @property
     def _ocr_running(self) -> bool:
         return self.ocr_controller.running
+
+    def _start_manual_ocr(self) -> None:
+        if not self._ocr_running:
+            self.ocr_controller.start(self.original_image)
+
+    def _on_undo_shortcut(self, _event: Any = None) -> None:
+        if not self._ocr_running:
+            self._undo()
 
     def _has_any_annotation(self) -> bool:
         return bool(self.rects or self.pending_rects or self.boxes or self.texts or self.arrows)
@@ -220,6 +235,7 @@ class PrivacyEditorWindow:
         if event is not None and event.widget is not self.root:
             return
         self._is_closed = True
+        self.toast.close()
         self.ocr_controller.stop_animation()
         if self._resize_after_id is not None:
             try:
@@ -284,7 +300,7 @@ class PrivacyEditorWindow:
             "on_text_click": lambda: self._select_tool("text"),
             "on_arrow_click": lambda: self._select_tool("arrow"),
             "on_open_settings": self._open_settings_dialog,
-            "on_manual_ocr": lambda: (None if self._ocr_running else self.ocr_controller.start(self.original_image)),
+            "on_manual_ocr": self._start_manual_ocr,
             "on_confirm_pending": self._confirm_pending_rects,
             "on_capture": self._capture_new_region,
             "on_select_image": self._select_local_image,
@@ -436,8 +452,8 @@ class PrivacyEditorWindow:
         )
 
     def _bind_shortcuts(self) -> None:
-        self.root.bind("<Control-z>", lambda _e: None if self._ocr_running else self._undo())
-        self.root.bind("<Control-Z>", lambda _e: None if self._ocr_running else self._undo())
+        self.root.bind("<Control-z>", self._on_undo_shortcut)
+        self.root.bind("<Control-Z>", self._on_undo_shortcut)
         self.root.bind("<Delete>", self._on_delete_shortcut)
         self.root.bind("<BackSpace>", self._on_delete_shortcut)
         self.root.bind("<Return>", self._on_enter_shortcut)
@@ -1435,7 +1451,7 @@ class PrivacyEditorWindow:
         if self.selected_arrow_idx is not None and 0 <= self.selected_arrow_idx < len(self.arrows):
             arr = self.arrows[self.selected_arrow_idx]
             dx1, dy1 = int(round(arr.x1 * self.scale)), int(round(arr.y1 * self.scale))
-            dx2, dy2 = int(round(arr.x2 * self.scale)), int(round(arr.y2 * self.scale))
+            dx2, dy2 = int(round(arr.x2 * self.scale)), int(round(arr.x2 * self.scale))
             for px, py in ((dx1, dy1), (dx2, dy2)):
                 self.canvas.create_oval(
                     px - 4, py - 4, px + 4, py + 4,
@@ -1478,8 +1494,7 @@ class PrivacyEditorWindow:
         if not ok:
             messagebox.showerror("复制失败", "无法生成有效的剪贴板图像数据。")
             return
-        tip = "打码后的图片已复制到剪贴板，去聊天框按 Ctrl+V 即可发送。"
+        tip = "打码后的图片已复制到剪贴板，去聊天框按 Ctrl+V 即可发送"
         if not self.has_image:
-            tip = "当前为示例样张，已复制到剪贴板，去聊天框按 Ctrl+V 即可发送。"
-        messagebox.showinfo("已完成", tip)
-        self.root.destroy()
+            tip = "当前为示例样张，已复制到剪贴板，去聊天框按 Ctrl+V 即可发送"
+        self.toast.show(tip)
