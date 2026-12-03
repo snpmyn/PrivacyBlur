@@ -195,7 +195,7 @@ class EditorToolbar:
         if mode == "solid":
             clean_hex = color_hex.upper()
             return shape_label, clean_hex, clean_hex
-        return f"{shape_label} · {mode_label}", "#FDE047", "#9333EA"
+        return f"{shape_label} · {mode_label}", None, "#9333EA"
 
     def _make_button(self, key: str, text: str, command: Any, **kwargs: Any) -> RoundedPillButton:
         pal = self.theme.buttons.get(key) or self.theme.buttons["capture"]

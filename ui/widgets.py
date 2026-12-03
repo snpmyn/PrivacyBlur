@@ -1,14 +1,13 @@
 import math
 import os
 import tkinter as tk
-import tkinter.messagebox as messagebox
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Tuple, Union
+from typing import Any, Callable, Optional, Tuple, Union
 
 from PIL import Image, ImageDraw, ImageFont, ImageTk
 
-from ui.theme import DEFAULT_THEME, EditorTheme, RgbaColor, hex_to_rgba
+from ui.theme import DEFAULT_THEME, RgbaColor, hex_to_rgba
 
 FontType = Union[ImageFont.FreeTypeFont, ImageFont.ImageFont]
 
@@ -117,6 +116,7 @@ def _render_tool_glyph_cached(
         _draw_round_caps_line(draw, (mid_x - 2.2 * scale, bot_y), (mid_x + 2.2 * scale, bot_y), fg_color, stroke_sub)
 
     elif glyph == "arrow":
+        arrow_color: RgbaColor = (255, 255, 255, 255)
         start_x = 3.4 * scale
         start_y = w_hi - 3.6 * scale
         end_x = w_hi - 3.3 * scale
@@ -134,12 +134,12 @@ def _render_tool_glyph_cached(
 
         back_x = end_x - head_len * 0.68 * math.cos(angle)
         back_y = end_y - head_len * 0.68 * math.sin(angle)
-        _draw_round_caps_line(draw, (start_x, start_y), (back_x, back_y), fg_color, shaft_w)
+        _draw_round_caps_line(draw, (start_x, start_y), (back_x, back_y), arrow_color, shaft_w)
 
-        draw.polygon([(end_x, end_y), (hx1, hy1), (hx2, hy2)], fill=fg_color)
+        draw.polygon([(end_x, end_y), (hx1, hy1), (hx2, hy2)], fill=arrow_color)
         cap_r = shaft_w * 0.42
         for px, py in ((end_x, end_y), (hx1, hy1), (hx2, hy2)):
-            draw.ellipse([px - cap_r, py - cap_r, px + cap_r, py + cap_r], fill=fg_color)
+            draw.ellipse([px - cap_r, py - cap_r, px + cap_r, py + cap_r], fill=arrow_color)
 
     return img.resize((s, s), Image.Resampling.LANCZOS)
 
@@ -537,256 +537,3 @@ class RoundedPillButton(tk.Label):
     def _on_click(self, _event: Any = None) -> None:
         if not self._is_disabled:
             self.command()
-
-
-class SettingsDialog(tk.Toplevel):
-    def __init__(
-            self,
-            parent: Optional[tk.Misc],
-            current_shape: str,
-            current_mode: str,
-            current_color: str,
-            current_auto_ocr: bool,
-            shape_labels: Dict[str, str],
-            mode_labels: Dict[str, str],
-            color_options: Tuple[Tuple[str, str], ...],
-            defaults: Dict[str, Any],
-            valid_hex_fn: Callable[[str], bool],
-            theme: EditorTheme = DEFAULT_THEME,
-            current_auto_clipboard: bool = False,
-    ) -> None:
-        super().__init__(parent)
-        self.title("打码设置")
-        self.configure(bg=theme.bg_app)
-        self.resizable(False, False)
-        if isinstance(parent, tk.Wm):
-            self.transient(parent)
-        self.grab_set()
-
-        self._defaults = defaults
-        self._valid_hex_fn = valid_hex_fn
-        self._theme = theme
-        self.result: Optional[Dict[str, Any]] = None
-
-        self._shape_var = tk.StringVar(value=current_shape)
-        self._mode_var = tk.StringVar(value=current_mode)
-        self._color_var = tk.StringVar(value=current_color.upper())
-        self._auto_ocr_var = tk.BooleanVar(value=current_auto_ocr)
-        self._auto_clipboard_var = tk.BooleanVar(value=current_auto_clipboard)
-
-        card = tk.Frame(
-            self,
-            bg=theme.bg_card,
-            padx=20,
-            pady=18,
-            highlightthickness=1,
-            highlightbackground=theme.canvas_border,
-        )
-        card.pack(fill=tk.BOTH, expand=True, padx=14, pady=14)
-
-        self._add_section_title(card, "打码形状")
-        shape_row = tk.Frame(card, bg=theme.bg_card)
-        shape_row.pack(fill=tk.X, pady=(0, 12))
-        for key, label in shape_labels.items():
-            tk.Radiobutton(
-                shape_row,
-                text=label,
-                variable=self._shape_var,
-                value=key,
-                bg=theme.bg_card,
-                fg=theme.text_primary,
-                selectcolor="#FFF1D6",
-                activebackground=theme.bg_card,
-                font=("Microsoft YaHei", 10),
-                cursor="hand2",
-            ).pack(side=tk.LEFT, padx=(0, 14))
-
-        self._add_section_title(card, "打码方式")
-        mode_row = tk.Frame(card, bg=theme.bg_card)
-        mode_row.pack(fill=tk.X, pady=(0, 12))
-        for key, label in mode_labels.items():
-            tk.Radiobutton(
-                mode_row,
-                text=label,
-                variable=self._mode_var,
-                value=key,
-                bg=theme.bg_card,
-                fg=theme.text_primary,
-                selectcolor="#FFF1D6",
-                activebackground=theme.bg_card,
-                font=("Microsoft YaHei", 10),
-                cursor="hand2",
-                command=self._sync_color_section_visibility,
-            ).pack(side=tk.LEFT, padx=(0, 16))
-
-        self._color_section = tk.Frame(card, bg=theme.bg_card)
-        self._add_section_title(self._color_section, "打码颜色")
-        color_row = tk.Frame(self._color_section, bg=theme.bg_card)
-        color_row.pack(fill=tk.X, pady=(0, 6))
-        for label, hex_val in color_options:
-            tk.Radiobutton(
-                color_row,
-                text=f"{label} ({hex_val})",
-                variable=self._color_var,
-                value=hex_val,
-                bg=theme.bg_card,
-                fg=theme.text_primary,
-                selectcolor="#FFF1D6",
-                activebackground=theme.bg_card,
-                font=("Microsoft YaHei", 10),
-                cursor="hand2",
-            ).pack(side=tk.LEFT, padx=(0, 10))
-
-        custom_row = tk.Frame(self._color_section, bg=theme.bg_card)
-        custom_row.pack(fill=tk.X, pady=(2, 12))
-        tk.Label(
-            custom_row,
-            text="自定义色值：",
-            bg=theme.bg_card,
-            fg=theme.text_muted,
-            font=("Microsoft YaHei", 10),
-        ).pack(side=tk.LEFT)
-        tk.Entry(
-            custom_row,
-            textvariable=self._color_var,
-            width=12,
-            font=("Consolas", 10),
-            relief=tk.SOLID,
-            bd=1,
-        ).pack(side=tk.LEFT, padx=6)
-
-        self._ocr_section = tk.Frame(card, bg=theme.bg_card)
-        self._ocr_section.pack(fill=tk.X)
-        self._add_section_title(self._ocr_section, "隐私识别与启动")
-        tk.Checkbutton(
-            self._ocr_section,
-            text="打开或截图后自动执行 OCR 敏感信息检测",
-            variable=self._auto_ocr_var,
-            bg=theme.bg_card,
-            fg=theme.text_primary,
-            selectcolor="#FFF1D6",
-            activebackground=theme.bg_card,
-            font=("Microsoft YaHei", 10),
-            cursor="hand2",
-        ).pack(anchor="w", pady=(0, 6))
-        tk.Checkbutton(
-            self._ocr_section,
-            text="启动时自动读取剪贴板中的图片",
-            variable=self._auto_clipboard_var,
-            bg=theme.bg_card,
-            fg=theme.text_primary,
-            selectcolor="#FFF1D6",
-            activebackground=theme.bg_card,
-            font=("Microsoft YaHei", 10),
-            cursor="hand2",
-        ).pack(anchor="w", pady=(0, 14))
-
-        footer = tk.Frame(card, bg=theme.bg_card)
-        footer.pack(fill=tk.X)
-
-        tk.Button(
-            footer,
-            text="恢复默认",
-            bg="#FFF3E0",
-            fg=theme.text_muted,
-            relief=tk.FLAT,
-            font=("Microsoft YaHei", 10),
-            padx=12,
-            pady=5,
-            cursor="hand2",
-            command=self._reset_defaults,
-        ).pack(side=tk.LEFT)
-
-        tk.Button(
-            footer,
-            text="保存",
-            bg=theme.accent,
-            fg="#FFFFFF",
-            relief=tk.FLAT,
-            font=("Microsoft YaHei", 10, "bold"),
-            padx=16,
-            pady=5,
-            cursor="hand2",
-            command=self._save,
-        ).pack(side=tk.RIGHT, padx=(8, 0))
-
-        tk.Button(
-            footer,
-            text="取消",
-            bg="#FFF3E0",
-            fg=theme.text_muted,
-            relief=tk.FLAT,
-            font=("Microsoft YaHei", 10),
-            padx=14,
-            pady=5,
-            cursor="hand2",
-            command=self.destroy,
-        ).pack(side=tk.RIGHT)
-
-        self._sync_color_section_visibility()
-        self.bind("<Escape>", lambda _e: self.destroy())
-        self._center_dialog(parent)
-        self.wait_window()
-
-    def _center_dialog(self, parent: Optional[tk.Misc]) -> None:
-        self.update_idletasks()
-        win_w = max(1, self.winfo_width())
-        win_h = max(1, self.winfo_height())
-        scr_w = max(win_w, self.winfo_screenwidth())
-        scr_h = max(win_h, self.winfo_screenheight())
-        if parent is not None and parent.winfo_exists():
-            ref_w = parent.winfo_width()
-            ref_h = parent.winfo_height()
-            ref_x = parent.winfo_rootx()
-            ref_y = parent.winfo_rooty()
-            px = ref_x + (ref_w - win_w) // 2
-            py = ref_y + (ref_h - win_h) // 2
-        else:
-            px = (scr_w - win_w) // 2
-            py = (scr_h - win_h) // 2
-        clamped_x = max(0, min(scr_w - win_w, px))
-        clamped_y = max(0, min(scr_h - win_h, py))
-        self.geometry(f"+{clamped_x}+{clamped_y}")
-
-    def _sync_color_section_visibility(self) -> None:
-        if self._mode_var.get() == "solid":
-            if not self._color_section.winfo_manager():
-                self._color_section.pack(fill=tk.X, before=self._ocr_section)
-        elif self._color_section.winfo_manager():
-            self._color_section.pack_forget()
-        self.update_idletasks()
-        self.geometry("")
-
-    def _add_section_title(self, parent: tk.Misc, title: str) -> None:
-        tk.Label(
-            parent,
-            text=title,
-            bg=self._theme.bg_card,
-            fg=self._theme.text_primary,
-            font=("Microsoft YaHei", 10, "bold"),
-            anchor="w",
-        ).pack(fill=tk.X, pady=(2, 4))
-
-    def _reset_defaults(self) -> None:
-        self._shape_var.set(self._defaults["mask_shape"])
-        self._mode_var.set(self._defaults["mask_mode"])
-        self._color_var.set(self._defaults["mask_color"])
-        self._auto_ocr_var.set(bool(self._defaults["auto_ocr"]))
-        self._auto_clipboard_var.set(bool(self._defaults.get("auto_clipboard", False)))
-        self._sync_color_section_visibility()
-
-    def _save(self) -> None:
-        raw_color = self._color_var.get().strip()
-        if not raw_color.startswith("#"):
-            raw_color = f"#{raw_color}"
-        if not self._valid_hex_fn(raw_color):
-            messagebox.showwarning("颜色格式无效", "请输入 6 位十六进制颜色，例如 #000000", parent=self)
-            return
-        self.result = {
-            "mask_shape": self._shape_var.get(),
-            "mask_mode": self._mode_var.get(),
-            "mask_color": raw_color.upper(),
-            "auto_ocr": bool(self._auto_ocr_var.get()),
-            "auto_clipboard": bool(self._auto_clipboard_var.get()),
-        }
-        self.destroy()

@@ -56,10 +56,11 @@ from core.preferences import (
     save_prefs,
 )
 from core.screen_capture import capture_screen_region
+from ui.settings_page import SettingsPage
 from ui.theme import DEFAULT_THEME, EditorTheme
 from ui.toast import ToastBanner
 from ui.toolbar_view import EditorToolbar
-from ui.widgets import SettingsDialog, render_close_icon_cached
+from ui.widgets import render_close_icon_cached
 
 UndoSnapshot = Tuple[List[Rect], List[BoxAnnotation], List[TextAnnotation], List[ArrowAnnotation], List[Rect]]
 
@@ -100,6 +101,8 @@ class PrivacyEditorWindow:
         self.mode_var = tk.StringVar(value=str(prefs["mask_mode"]))
         self.mask_color_var = tk.StringVar(value=str(prefs["mask_color"]))
         self.active_tool: str = DEFAULT_ACTIVE_TOOL
+        self.settings_page: Optional[SettingsPage] = None
+        self._prev_auto_ocr_before_settings: bool = self.auto_ocr_enabled
 
         self.scale: float = 1.0
         self.disp_w: int = 1
@@ -191,12 +194,16 @@ class PrivacyEditorWindow:
     def _ocr_running(self) -> bool:
         return self.ocr_controller.running
 
+    @property
+    def _settings_open(self) -> bool:
+        return self.settings_page is not None and self.settings_page.winfo_exists()
+
     def _start_manual_ocr(self) -> None:
-        if not self._ocr_running:
+        if not self._ocr_running and not self._settings_open:
             self.ocr_controller.start(self.original_image)
 
     def _on_undo_shortcut(self, _event: Any = None) -> None:
-        if not self._ocr_running:
+        if not self._ocr_running and not self._settings_open:
             self._undo()
 
     def _has_any_annotation(self) -> bool:
@@ -385,22 +392,33 @@ class PrivacyEditorWindow:
         self.temp_shape_kind = None
 
     def _select_tool(self, tool: str) -> None:
-        if self._ocr_running or tool not in ("mask", "box", "text", "arrow"):
+        if self._ocr_running or self._settings_open or tool not in ("mask", "box", "text", "arrow"):
             return
         self.active_tool = tool
         self.toolbar.sync_tools(self.active_tool)
         self.canvas.configure(cursor="crosshair")
 
     def _on_mask_button_right_click(self, _event: Any = None) -> None:
-        if not self._ocr_running:
+        if not self._ocr_running and not self._settings_open:
             self._select_tool("mask")
             self._open_settings_dialog()
 
     def _open_settings_dialog(self) -> None:
         if self._ocr_running:
             return
-        dlg = SettingsDialog(
-            self.root,
+        if self._settings_open and self.settings_page is not None:
+            self.settings_page.cancel()
+            return
+
+        self.drag_start = None
+        self._clear_moving_state()
+        self._clear_resizing_state()
+        self._clear_temp_shapes()
+        self._prev_auto_ocr_before_settings = self.auto_ocr_enabled
+
+        self.canvas.place_forget()
+        page = SettingsPage(
+            self.canvas_wrap,
             current_shape=self.mask_shape,
             current_mode=self.mode_var.get(),
             current_color=self.mask_color_var.get(),
@@ -411,43 +429,60 @@ class PrivacyEditorWindow:
             color_options=MASK_COLOR_OPTIONS,
             defaults=get_default_prefs(),
             valid_hex_fn=is_valid_hex_color,
+            on_finish=self._on_settings_finished,
             theme=self.theme,
         )
-        if not self._is_closed and self.root.winfo_exists():
+        self.settings_page = page
+        page.place(relx=0.0, rely=0.0, relwidth=1.0, relheight=1.0)
+        page.lift()
+        self.toolbar.set_locked(locked=True, pending_count=len(self.pending_rects))
+
+    def _on_settings_finished(self, result: Optional[Dict[str, Any]]) -> None:
+        page = self.settings_page
+        self.settings_page = None
+        if page is not None:
             try:
-                self.root.focus_force()
+                page.place_forget()
+                page.destroy()
             except tk.TclError:
                 pass
-        if not dlg.result:
-            return
 
-        prev_auto_ocr = self.auto_ocr_enabled
-        self.mask_shape = dlg.result["mask_shape"]
-        self.mode_var.set(dlg.result["mask_mode"])
-        self.mask_color_var.set(dlg.result["mask_color"])
-        self.auto_ocr_enabled = dlg.result["auto_ocr"]
-        self.auto_clipboard_enabled = dlg.result["auto_clipboard"]
+        if not self._is_closed and self.canvas_wrap.winfo_exists():
+            self._center_canvas_in_wrap()
+            tk.Misc.lift(self.canvas)
 
-        save_prefs(
-            {
-                "auto_ocr": self.auto_ocr_enabled,
-                "auto_clipboard": self.auto_clipboard_enabled,
-                "mask_mode": self.mode_var.get(),
-                "mask_color": self.mask_color_var.get(),
-                "mask_shape": self.mask_shape,
-            }
-        )
-        self._sync_style_preview()
-        self._render(force_image=True)
+        if result and not self._is_closed:
+            prev_auto_ocr = self._prev_auto_ocr_before_settings
+            self.mask_shape = result["mask_shape"]
+            self.mode_var.set(result["mask_mode"])
+            self.mask_color_var.set(result["mask_color"])
+            self.auto_ocr_enabled = result["auto_ocr"]
+            self.auto_clipboard_enabled = result["auto_clipboard"]
 
-        if (
-                self.has_image
-                and self.auto_ocr_enabled
-                and not prev_auto_ocr
-                and not self.rects
-                and not self.pending_rects
-        ):
-            self.ocr_controller.start(self.original_image)
+            save_prefs(
+                {
+                    "auto_ocr": self.auto_ocr_enabled,
+                    "auto_clipboard": self.auto_clipboard_enabled,
+                    "mask_mode": self.mode_var.get(),
+                    "mask_color": self.mask_color_var.get(),
+                    "mask_shape": self.mask_shape,
+                }
+            )
+            self._sync_style_preview()
+            self._render(force_image=True)
+
+            if (
+                    self.has_image
+                    and self.auto_ocr_enabled
+                    and not prev_auto_ocr
+                    and not self.rects
+                    and not self.pending_rects
+            ):
+                self.ocr_controller.start(self.original_image)
+
+        if not self._is_closed:
+            self.toolbar.set_locked(locked=self._ocr_running, pending_count=len(self.pending_rects))
+            self._sync_toolbar_state()
 
     def _sync_style_preview(self) -> None:
         cur_mode = self.mode_var.get()
@@ -468,7 +503,7 @@ class PrivacyEditorWindow:
         self.root.bind("<Escape>", self._on_escape_shortcut)
 
     def _on_delete_shortcut(self, _event: Any = None) -> None:
-        if self._ocr_running:
+        if self._ocr_running or self._settings_open:
             return
         for seq_attr, sel_attr in (
                 ("arrows", "selected_arrow_idx"),
@@ -499,6 +534,9 @@ class PrivacyEditorWindow:
         self._render(force_image=True)
 
     def _on_enter_shortcut(self, _event: Any = None) -> None:
+        if self._settings_open and self.settings_page is not None:
+            self.settings_page.save()
+            return
         if not self._ocr_running:
             if self.pending_rects:
                 self._confirm_pending_rects()
@@ -506,6 +544,9 @@ class PrivacyEditorWindow:
                 self._copy_and_close()
 
     def _on_escape_shortcut(self, _event: Any = None) -> None:
+        if self._settings_open and self.settings_page is not None:
+            self.settings_page.cancel()
+            return
         if self.drag_start is not None:
             self.drag_start = None
             self._clear_temp_shapes()
@@ -582,14 +623,14 @@ class PrivacyEditorWindow:
             self.ocr_controller.start(self.original_image)
 
     def _capture_new_region(self) -> None:
-        if self._is_closed or self._ocr_running:
+        if self._is_closed or self._ocr_running or self._settings_open:
             return
         captured = capture_screen_region(self.root, hide_window=self.root)
         if captured is not None and not self._is_closed:
             self._load_source_image(captured, has_image=True)
 
     def _select_local_image(self) -> None:
-        if self._is_closed or self._ocr_running:
+        if self._is_closed or self._ocr_running or self._settings_open:
             return
         file_path = filedialog.askopenfilename(
             parent=self.root,
@@ -661,7 +702,7 @@ class PrivacyEditorWindow:
         self._render(force_image=True)
 
     def _confirm_pending_rects(self) -> None:
-        if self._ocr_running or not self.pending_rects:
+        if self._ocr_running or self._settings_open or not self.pending_rects:
             return
         self._push_undo()
         merged = list(self.rects)
@@ -692,7 +733,7 @@ class PrivacyEditorWindow:
         )
 
     def _undo(self) -> None:
-        if self._ocr_running or not self.undo_stack:
+        if self._ocr_running or self._settings_open or not self.undo_stack:
             return
         self.rects, self.boxes, self.texts, self.arrows, self.pending_rects = self.undo_stack.pop()
         self.hover_pending_close_idx = None
@@ -702,7 +743,7 @@ class PrivacyEditorWindow:
         self._render(force_image=True)
 
     def _clear_all(self) -> None:
-        if self._ocr_running or not self._has_any_annotation():
+        if self._ocr_running or self._settings_open or not self._has_any_annotation():
             return
         self._push_undo()
         self.rects = []
@@ -1479,11 +1520,12 @@ class PrivacyEditorWindow:
             self.canvas.create_image(0, 0, anchor=tk.NW, image=self.tk_img, tags="base_img")
             self.canvas.tag_lower("base_img")
 
-        self._center_canvas_in_wrap()
+        if not self._settings_open:
+            self._center_canvas_in_wrap()
         self._redraw_overlays_only()
 
     def _copy_and_close(self) -> None:
-        if self._ocr_running:
+        if self._ocr_running or self._settings_open:
             return
         if self.pending_rects:
             confirm = messagebox.askyesno(

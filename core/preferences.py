@@ -6,7 +6,7 @@ from typing import Any, Dict, Tuple
 from PIL import Image, ImageDraw, ImageFont
 
 DEFAULT_MASK_MODE = "solid"
-DEFAULT_MASK_COLOR = "#000000"
+DEFAULT_MASK_COLOR = "#EAB308"
 DEFAULT_MASK_SHAPE = "rect"
 DEFAULT_ACTIVE_TOOL = "mask"  # "mask" | "box" | "text" | "arrow"
 
@@ -31,10 +31,11 @@ MASK_SHAPE_LABELS: Dict[str, str] = {
 }
 
 MASK_COLOR_OPTIONS: Tuple[Tuple[str, str], ...] = (
-    ("黑", "#000000"),
-    ("白", "#FFFFFF"),
     ("灰", "#475569"),
     ("蓝", "#1D4ED8"),
+    ("红", "#DC2626"),
+    ("黑", "#000000"),
+    ("黄", "#EAB308"),
 )
 
 
