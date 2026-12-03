@@ -65,21 +65,24 @@ def compute_corner_resized_rect(
         img_h: int,
 ) -> Tuple[int, int, int, int]:
     ax, ay = anchor_orig
-    if corner == "nw":
-        nx1, ny1, nx2, ny2 = min(cx_orig, ax - min_w), min(cy_orig, ay - min_h), ax, ay
-    elif corner == "ne":
-        nx1, ny1, nx2, ny2 = ax, min(cy_orig, ay - min_h), max(cx_orig, ax + min_w), ay
-    elif corner == "se":
-        nx1, ny1, nx2, ny2 = ax, ay, max(cx_orig, ax + min_w), max(cy_orig, ay + min_h)
-    else:
-        nx1, ny1, nx2, ny2 = min(cx_orig, ax - min_w), ay, ax, max(cy_orig, ay + min_h)
+    eff_min_w = max(1, min(int(min_w), int(img_w)))
+    eff_min_h = max(1, min(int(min_h), int(img_h)))
 
-    max_x1 = max(0, img_w - min_w)
-    max_y1 = max(0, img_h - min_h)
+    if corner == "nw":
+        nx1, ny1, nx2, ny2 = min(cx_orig, ax - eff_min_w), min(cy_orig, ay - eff_min_h), ax, ay
+    elif corner == "ne":
+        nx1, ny1, nx2, ny2 = ax, min(cy_orig, ay - eff_min_h), max(cx_orig, ax + eff_min_w), ay
+    elif corner == "se":
+        nx1, ny1, nx2, ny2 = ax, ay, max(cx_orig, ax + eff_min_w), max(cy_orig, ay + eff_min_h)
+    else:
+        nx1, ny1, nx2, ny2 = min(cx_orig, ax - eff_min_w), ay, ax, max(cy_orig, ay + eff_min_h)
+
+    max_x1 = max(0, img_w - eff_min_w)
+    max_y1 = max(0, img_h - eff_min_h)
     nx1 = max(0, min(max_x1, int(nx1)))
     ny1 = max(0, min(max_y1, int(ny1)))
-    nx2 = max(nx1 + min_w, min(img_w, int(nx2)))
-    ny2 = max(ny1 + min_h, min(img_h, int(ny2)))
+    nx2 = max(nx1 + eff_min_w, min(img_w, int(nx2)))
+    ny2 = max(ny1 + eff_min_h, min(img_h, int(ny2)))
     return nx1, ny1, nx2, ny2
 
 

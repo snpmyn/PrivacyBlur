@@ -1,5 +1,6 @@
 import math
 import tkinter as tk
+import tkinter.messagebox as messagebox
 from functools import lru_cache
 from typing import Any, Callable, Dict, Optional, Tuple, Union
 
@@ -13,10 +14,11 @@ FontType = Union[ImageFont.FreeTypeFont, ImageFont.ImageFont]
 @lru_cache(maxsize=32)
 def load_font_cached(size: int, bold: bool = False) -> FontType:
     safe_size = max(8, int(size))
-    candidates = [
-        "C:/Windows/Fonts/msyhbd.ttc" if bold else "C:/Windows/Fonts/msyh.ttc",
-        "C:/Windows/Fonts/simhei.ttf",
-    ]
+    candidates = (
+        ["C:/Windows/Fonts/msyhbd.ttc", "msyhbd.ttc", "C:/Windows/Fonts/simhei.ttf", "simhei.ttf"]
+        if bold
+        else ["C:/Windows/Fonts/msyh.ttc", "msyh.ttc", "C:/Windows/Fonts/simhei.ttf", "simhei.ttf"]
+    )
     for path in candidates:
         try:
             return ImageFont.truetype(path, size=safe_size)
@@ -633,7 +635,7 @@ class SettingsDialog(tk.Toplevel):
         if not raw_color.startswith("#"):
             raw_color = f"#{raw_color}"
         if not self._valid_hex_fn(raw_color):
-            tk.messagebox.showwarning("颜色格式无效", "请输入 6 位十六进制颜色，例如 #000000", parent=self)
+            messagebox.showwarning("颜色格式无效", "请输入 6 位十六进制颜色，例如 #000000", parent=self)
             return
         self.result = {
             "mask_shape": self._shape_var.get(),

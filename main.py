@@ -85,8 +85,8 @@ def load_source_image(arg_path: Optional[str]) -> Optional[Tuple[Image.Image, bo
     return _create_empty_canvas_image(), False
 
 
-def _center_window_with_fixed_width(root: tk.Tk) -> None:
-    """将窗口宽高均设为可用工作区的 2/3 并水平垂直居中"""
+def _compute_centered_window_rect(root: tk.Tk) -> Tuple[int, int, int, int]:
+    """计算可用工作区 2/3 居中窗口的 (x, y, w, h)"""
     root.update_idletasks()
     work_left, work_top, work_w, work_h = _get_work_area(root)
 
@@ -95,6 +95,12 @@ def _center_window_with_fixed_width(root: tk.Tk) -> None:
 
     pos_x = work_left + max(0, (work_w - win_w) // 2)
     pos_y = work_top + max(0, (work_h - win_h) // 2)
+    return pos_x, pos_y, win_w, win_h
+
+
+def _center_window_with_fixed_width(root: tk.Tk) -> None:
+    """将窗口宽高均设为可用工作区的 2/3 并水平垂直居中"""
+    pos_x, pos_y, win_w, win_h = _compute_centered_window_rect(root)
     root.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
 
 
@@ -111,10 +117,12 @@ def main() -> None:
         root.destroy()
         return
 
+    pos_x, pos_y, win_w, win_h = _compute_centered_window_rect(root)
+    root.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
+
     source_image, has_image = loaded
     PrivacyEditorWindow(root, source_image, detector=None, has_image=has_image)
 
-    _center_window_with_fixed_width(root)
     root.deiconify()
     root.mainloop()
 

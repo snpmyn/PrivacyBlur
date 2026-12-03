@@ -262,8 +262,8 @@ def compute_text_box_and_pos(
     pad = text_padding(fsize)
     probe = ImageDraw.Draw(Image.new("RGB", (1, 1)))
 
-    if custom_w is not None and custom_w > pad * 2 + 8:
-        lines = _wrap_text_lines_with_probe(text, font=font, max_inner_w=custom_w - pad * 2, probe=probe)
+    if custom_w is not None and float(custom_w) > pad * 2 + 8:
+        lines = _wrap_text_lines_with_probe(text, font=font, max_inner_w=float(custom_w) - pad * 2, probe=probe)
     else:
         lines = text.split("\n") if "\n" in text else [text]
 

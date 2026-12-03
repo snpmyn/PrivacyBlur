@@ -152,8 +152,15 @@ class PrivacyDetector:
         x_left_b = min(p[0] for p in pts_b)
         x_right_b = max(p[0] for p in pts_b)
 
+        w_a = max(1.0, x_right_a - x_left_a)
+        w_b = max(1.0, x_right_b - x_left_b)
         overlap_w = min(x_right_a, x_right_b) - max(x_left_a, x_left_b)
-        if overlap_w <= 0:
+        if overlap_w <= 0 or overlap_w < min(w_a, w_b) * 0.35:
+            return False
+
+        center_a = (x_left_a + x_right_a) * 0.5
+        center_b = (x_left_b + x_right_b) * 0.5
+        if abs(center_a - center_b) > max(w_a, w_b) * 0.6:
             return False
 
         y_top_a = min(p[1] for p in pts_a)
@@ -162,7 +169,7 @@ class PrivacyDetector:
         h_a = max(1.0, y_bottom_a - y_top_a)
 
         gap = y_top_b - y_bottom_a
-        return -h_a * 0.3 <= gap <= h_a * 1.5
+        return -h_a * 0.25 <= gap <= h_a * 1.2
 
     def detect(self, image) -> List[BoxInfo]:
         """识别图片中的隐私区域，返回 [(x1, y1, x2, y2, label), ...]"""

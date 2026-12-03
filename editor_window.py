@@ -478,17 +478,12 @@ class PrivacyEditorWindow:
                 self._render(force_image=True)
                 return
 
-        if not self.rects:
-            return
-        idx = (
-            self.selected_idx
-            if self.selected_idx is not None and 0 <= self.selected_idx < len(self.rects)
-            else len(self.rects) - 1
-        )
-        self._push_undo()
-        self.rects.pop(idx)
-        self.selected_idx = None
-        self._render(force_image=True)
+        if self.selected_idx is not None and 0 <= self.selected_idx < len(self.rects):
+            self._push_undo()
+            self.rects.pop(self.selected_idx)
+            self.selected_idx = None
+            self._sync_toolbar_state()
+            self._render(force_image=True)
 
     def _on_enter_shortcut(self, _event: Any = None) -> None:
         if not self._ocr_running:
@@ -711,7 +706,11 @@ class PrivacyEditorWindow:
     def _to_orig_coords(self, cx: int, cy: int) -> Tuple[int, int]:
         max_x = max(0, self.original_image.width - 1)
         max_y = max(0, self.original_image.height - 1)
-        return int(max(0, min(max_x, cx / self.scale))), int(max(0, min(max_y, cy / self.scale)))
+        safe_scale = max(1e-6, float(self.scale))
+        return (
+            int(max(0, min(max_x, round(cx / safe_scale)))),
+            int(max(0, min(max_y, round(cy / safe_scale)))),
+        )
 
     def _get_disp_rect_bounds(self, rect: Rect) -> Tuple[int, int, int, int]:
         x1, y1, x2, y2 = rect
