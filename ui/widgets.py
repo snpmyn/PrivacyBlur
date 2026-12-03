@@ -14,11 +14,10 @@ FontType = Union[ImageFont.FreeTypeFont, ImageFont.ImageFont]
 @lru_cache(maxsize=32)
 def load_font_cached(size: int, bold: bool = False) -> FontType:
     safe_size = max(8, int(size))
-    candidates = (
-        ["C:/Windows/Fonts/msyhbd.ttc", "msyhbd.ttc", "C:/Windows/Fonts/simhei.ttf", "simhei.ttf"]
-        if bold
-        else ["C:/Windows/Fonts/msyh.ttc", "msyh.ttc", "C:/Windows/Fonts/simhei.ttf", "simhei.ttf"]
-    )
+    candidates = [
+        "C:/Windows/Fonts/msyhbd.ttc" if bold else "C:/Windows/Fonts/msyh.ttc",
+        "C:/Windows/Fonts/simhei.ttf",
+    ]
     for path in candidates:
         try:
             return ImageFont.truetype(path, size=safe_size)
@@ -130,6 +129,49 @@ def _render_tool_glyph_cached(
     return img.resize((s, s), Image.Resampling.LANCZOS)
 
 
+def _draw_shape_token(
+        draw: ImageDraw.ImageDraw,
+        box: Tuple[float, float, float, float],
+        shape: str,
+        fill_color: Optional[RgbaColor],
+        outline_color: RgbaColor,
+        stroke_w: int,
+) -> None:
+    x1, y1, x2, y2 = box
+    w = x2 - x1
+    h = y2 - y1
+    if shape == "circle":
+        side = min(w, h)
+        cx = (x1 + x2) / 2.0
+        cy = (y1 + y2) / 2.0
+        r = side / 2.0
+        draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=fill_color, outline=outline_color, width=stroke_w)
+    elif shape == "ellipse":
+        draw.ellipse([x1, y1 + h * 0.14, x2, y2 - h * 0.14], fill=fill_color, outline=outline_color, width=stroke_w)
+    elif shape == "round_rect":
+        rad = max(2.0, min(w, h) * 0.28)
+        draw.rounded_rectangle([x1, y1, x2, y2], radius=rad, fill=fill_color, outline=outline_color, width=stroke_w)
+    else:
+        draw.rectangle([x1, y1, x2, y2], fill=fill_color, outline=outline_color, width=stroke_w)
+
+
+def measure_pill_content_width(
+        text: str,
+        font_size: int,
+        bold: bool = False,
+        padding_x: int = 10,
+        has_swatch: bool = False,
+        min_width: int = 36,
+) -> int:
+    font = load_font_cached(max(8, int(font_size)), bold=bold)
+    scratch = Image.new("RGBA", (10, 10), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(scratch)
+    bbox = draw.textbbox((0, 0), text, font=font)
+    text_w = max(0, int(math.ceil(bbox[2] - bbox[0])))
+    extra_w = (13 + 6) if has_swatch else 0
+    return max(min_width, padding_x * 2 + extra_w + text_w)
+
+
 @lru_cache(maxsize=128)
 def _render_pill_rgba_cached(
         width: int,
@@ -144,6 +186,9 @@ def _render_pill_rgba_cached(
         border_width: int = 1,
         icon_name: Optional[str] = None,
         icon_size: int = 16,
+        swatch_color: Optional[RgbaColor] = None,
+        shape_name: str = "rect",
+        padding_x: int = 10,
         is_active: bool = False,
         scale: int = 2,
 ) -> Image.Image:
@@ -181,8 +226,29 @@ def _render_pill_rgba_cached(
         font = load_font_cached(font_size * scale, bold=bold)
         bbox = draw.textbbox((0, 0), text, font=font)
         tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-        tx = (w_hi - tw) // 2 - bbox[0]
-        ty = (h_hi - th) // 2 - bbox[1]
+
+        if swatch_color is not None:
+            token_w = 13 * scale
+            token_h = 12 * scale
+            gap = 6 * scale
+            content_w = token_w + gap + tw
+            pad_hi = padding_x * scale
+            start_x = max(pad_hi, (w_hi - content_w) / 2.0)
+            sy1 = (h_hi - token_h) / 2.0
+            _draw_shape_token(
+                draw=draw,
+                box=(start_x, sy1, start_x + token_w, sy1 + token_h),
+                shape=shape_name,
+                fill_color=swatch_color,
+                outline_color=(30, 41, 59, 150),
+                stroke_w=max(1, scale),
+            )
+            tx = start_x + token_w + gap - bbox[0]
+            ty = (h_hi - th) / 2.0 - bbox[1]
+        else:
+            tx = (w_hi - tw) / 2.0 - bbox[0]
+            ty = (h_hi - th) / 2.0 - bbox[1]
+
         draw.text((tx, ty), text, fill=text_color, font=font)
 
     return img.resize((width, height), Image.Resampling.LANCZOS)
@@ -308,12 +374,18 @@ class RoundedPillButton(tk.Label):
             parent_bg: str = "#FAF4EC",
             icon_name: Optional[str] = None,
             icon_size: int = 17,
+            swatch_hex: Optional[str] = None,
+            shape_name: str = "rect",
+            padding_x: int = 10,
+            auto_width: bool = False,
+            min_width: int = 36,
     ) -> None:
         super().__init__(master, bg=parent_bg, cursor="hand2", bd=0, highlightthickness=0)
         self.text = text
         self.command = command
-        self.width = width
-        self.height = height
+        self.padding_x = max(4, int(padding_x))
+        self.auto_width = bool(auto_width)
+        self.min_width = max(16, int(min_width))
         self.radius = radius
         self.bg_rgba = hex_to_rgba(bg_hex)
         self.hover_rgba = hex_to_rgba(hover_hex)
@@ -326,6 +398,10 @@ class RoundedPillButton(tk.Label):
         self.bold = bold
         self.icon_name = icon_name
         self.icon_size = icon_size
+        self.swatch_rgba: Optional[RgbaColor] = hex_to_rgba(swatch_hex) if swatch_hex else None
+        self.shape_name = shape_name
+        self.height = height
+        self.width = self._compute_target_width(width)
 
         self._is_hovered = False
         self._is_active = False
@@ -336,6 +412,18 @@ class RoundedPillButton(tk.Label):
         self.bind("<Enter>", self._on_enter)
         self.bind("<Leave>", self._on_leave)
         self.bind("<Button-1>", self._on_click)
+
+    def _compute_target_width(self, fallback_width: int) -> int:
+        if not self.auto_width or self.icon_name:
+            return fallback_width
+        return measure_pill_content_width(
+            text=self.text,
+            font_size=self.font_size,
+            bold=self.bold,
+            padding_x=self.padding_x,
+            has_swatch=(self.swatch_rgba is not None),
+            min_width=self.min_width,
+        )
 
     def set_disabled(self, disabled: bool) -> None:
         if self._is_disabled == disabled:
@@ -353,9 +441,21 @@ class RoundedPillButton(tk.Label):
         self._refresh_photo()
 
     def set_text(self, text: str) -> None:
-        if self.text == text:
+        if self.text == text and not self.auto_width:
             return
         self.text = text
+        self.width = self._compute_target_width(self.width)
+        self._refresh_photo()
+
+    def set_style_preview(self, text: str, shape_name: str, swatch_hex: Optional[str]) -> None:
+        new_rgba = hex_to_rgba(swatch_hex) if swatch_hex else None
+        changed = (self.text != text) or (self.shape_name != shape_name) or (self.swatch_rgba != new_rgba)
+        if not changed and not self.auto_width:
+            return
+        self.text = text
+        self.shape_name = shape_name
+        self.swatch_rgba = new_rgba
+        self.width = self._compute_target_width(self.width)
         self._refresh_photo()
 
     def set_palette(
@@ -401,6 +501,9 @@ class RoundedPillButton(tk.Label):
             border_width=self.border_width,
             icon_name=self.icon_name,
             icon_size=self.icon_size,
+            swatch_color=self.swatch_rgba,
+            shape_name=self.shape_name,
+            padding_x=self.padding_x,
             is_active=self._is_active,
         )
         photo = ImageTk.PhotoImage(rgba_img)
@@ -435,6 +538,7 @@ class SettingsDialog(tk.Toplevel):
             defaults: Dict[str, Any],
             valid_hex_fn: Callable[[str], bool],
             theme: EditorTheme = DEFAULT_THEME,
+            current_auto_clipboard: bool = False,
     ) -> None:
         super().__init__(parent)
         self.title("打码设置")
@@ -453,6 +557,7 @@ class SettingsDialog(tk.Toplevel):
         self._mode_var = tk.StringVar(value=current_mode)
         self._color_var = tk.StringVar(value=current_color.upper())
         self._auto_ocr_var = tk.BooleanVar(value=current_auto_ocr)
+        self._auto_clipboard_var = tk.BooleanVar(value=current_auto_clipboard)
 
         card = tk.Frame(
             self,
@@ -537,11 +642,22 @@ class SettingsDialog(tk.Toplevel):
 
         self._ocr_section = tk.Frame(card, bg=theme.bg_card)
         self._ocr_section.pack(fill=tk.X)
-        self._add_section_title(self._ocr_section, "隐私识别")
+        self._add_section_title(self._ocr_section, "隐私识别与启动")
         tk.Checkbutton(
             self._ocr_section,
             text="打开或截图后自动执行 OCR 敏感信息检测",
             variable=self._auto_ocr_var,
+            bg=theme.bg_card,
+            fg=theme.text_primary,
+            selectcolor="#FFF1D6",
+            activebackground=theme.bg_card,
+            font=("Microsoft YaHei", 10),
+            cursor="hand2",
+        ).pack(anchor="w", pady=(0, 6))
+        tk.Checkbutton(
+            self._ocr_section,
+            text="启动时自动读取剪贴板中的图片",
+            variable=self._auto_clipboard_var,
             bg=theme.bg_card,
             fg=theme.text_primary,
             selectcolor="#FFF1D6",
@@ -628,6 +744,7 @@ class SettingsDialog(tk.Toplevel):
         self._mode_var.set(self._defaults["mask_mode"])
         self._color_var.set(self._defaults["mask_color"])
         self._auto_ocr_var.set(bool(self._defaults["auto_ocr"]))
+        self._auto_clipboard_var.set(bool(self._defaults.get("auto_clipboard", False)))
         self._sync_color_section_visibility()
 
     def _save(self) -> None:
@@ -642,5 +759,6 @@ class SettingsDialog(tk.Toplevel):
             "mask_mode": self._mode_var.get(),
             "mask_color": raw_color.upper(),
             "auto_ocr": bool(self._auto_ocr_var.get()),
+            "auto_clipboard": bool(self._auto_clipboard_var.get()),
         }
         self.destroy()

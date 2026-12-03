@@ -1,12 +1,12 @@
 import tkinter as tk
 from typing import Any, Callable, Dict, List
 
-from ui.theme import EditorTheme, pick_contrasting_fg_hex
+from ui.theme import EditorTheme
 from ui.widgets import RoundedPillButton, ToolbarDivider, render_rounded_card_cached
 
 
 class EditorToolbar:
-    """封装主编辑器的顶部工具栏、状态徽章与锁定状态。"""
+    """封装主编辑器的顶部工具栏、打码样式预览与锁定状态。"""
 
     def __init__(
             self,
@@ -14,7 +14,9 @@ class EditorToolbar:
             theme: EditorTheme,
             outer_pad: int,
             corner_radius: int,
+            initial_shape: str,
             initial_shape_label: str,
+            initial_mode: str,
             initial_mode_label: str,
             initial_color: str,
             callbacks: Dict[str, Callable[..., Any]],
@@ -36,6 +38,7 @@ class EditorToolbar:
         self.frame = tk.Frame(self.bg_canvas, bg=t.bg_card)
         self.bg_canvas.create_window(12, 9, anchor=tk.NW, window=self.frame, tags="toolbar_win")
 
+        # 1. 标注工具组
         self.mask_tool_btn = self._make_button(
             "mask", "打码", callbacks["on_mask_click"],
             width=54, height=32, radius=15, border_width=2, font_size=12, bold=True,
@@ -67,41 +70,7 @@ class EditorToolbar:
 
         ToolbarDivider(self.frame, t.bg_card, height=32, color=t.divider_rgba).pack(side=tk.LEFT, padx=2)
 
-        self.shape_badge = self._make_button(
-            "badge", initial_shape_label, callbacks["on_open_settings"],
-            width=64, height=28, radius=14, border_width=1, font_size=11, bold=True,
-        )
-        self.shape_badge.pack(side=tk.LEFT, padx=2)
-        self.locked_buttons.append(self.shape_badge)
-
-        self.mode_badge = self._make_button(
-            "badge", initial_mode_label, callbacks["on_open_settings"],
-            width=64, height=28, radius=14, border_width=1, font_size=11, bold=True,
-        )
-        self.mode_badge.pack(side=tk.LEFT, padx=2)
-        self.locked_buttons.append(self.mode_badge)
-
-        self.color_badge = RoundedPillButton(
-            self.frame,
-            text=initial_color,
-            command=callbacks["on_open_settings"],
-            width=68,
-            height=28,
-            radius=14,
-            bg_hex=initial_color,
-            hover_hex=initial_color,
-            fg_hex=pick_contrasting_fg_hex(initial_color, t.text_primary, "#FFFFFF"),
-            border_hex="#EED6B5",
-            border_width=1,
-            font_size=11,
-            bold=True,
-            parent_bg=t.bg_card,
-        )
-        self.locked_buttons.append(self.color_badge)
-
-        self.sep_after_badges = ToolbarDivider(self.frame, t.bg_card, height=32, color=t.divider_rgba)
-        self.sep_after_badges.pack(side=tk.LEFT, padx=2)
-
+        # 2. OCR 与确认覆盖
         self.ocr_btn = self._make_button(
             "ocr", "一键 OCR 打码", callbacks["on_manual_ocr"],
             width=106, height=32, radius=16, border_width=2, font_size=12, bold=True,
@@ -116,6 +85,7 @@ class EditorToolbar:
 
         ToolbarDivider(self.frame, t.bg_card, height=32, color=t.divider_rgba).pack(side=tk.LEFT, padx=2)
 
+        # 3. 图片来源组（截图 / 选择） + 右侧竖向分隔线
         self.capture_btn = self._make_button(
             "source", "截图", callbacks["on_capture"],
             width=56, height=32, radius=16, border_width=2, font_size=12, bold=True,
@@ -130,6 +100,9 @@ class EditorToolbar:
         self.select_btn.pack(side=tk.LEFT, padx=2)
         self.locked_buttons.append(self.select_btn)
 
+        ToolbarDivider(self.frame, t.bg_card, height=32, color=t.divider_rgba).pack(side=tk.LEFT, padx=2)
+
+        # 4. 历史编辑组（撤销 / 清空） + 右侧竖向分隔线 + 独立“设置”按钮
         self.undo_btn = self._make_button(
             "undo", "撤销", callbacks["on_undo"],
             width=56, height=32, radius=16, border_width=2, font_size=12,
@@ -144,6 +117,16 @@ class EditorToolbar:
         self.clear_btn.pack(side=tk.LEFT, padx=2)
         self.locked_buttons.append(self.clear_btn)
 
+        ToolbarDivider(self.frame, t.bg_card, height=32, color=t.divider_rgba).pack(side=tk.LEFT, padx=2)
+
+        self.settings_btn = self._make_button(
+            "badge", "设置", callbacks["on_open_settings"],
+            width=52, height=32, radius=16, border_width=1, font_size=12, bold=True,
+        )
+        self.settings_btn.pack(side=tk.LEFT, padx=2)
+        self.locked_buttons.append(self.settings_btn)
+
+        # 5. 右侧输出区（复制并完成 / 已标注徽章 / 打码形状颜色徽章）
         self.copy_btn = self._make_button(
             "copy", "复制并完成", callbacks["on_copy_and_close"],
             width=108, height=34, radius=17, border_width=2, font_size=13, bold=True,
@@ -159,8 +142,50 @@ class EditorToolbar:
         self.count_badge.unbind("<Button-1>")
         self.count_badge.pack(side=tk.RIGHT, padx=2)
 
+        preview_text, swatch_hex = self._format_style_preview(
+            shape_label=initial_shape_label,
+            mode=initial_mode,
+            mode_label=initial_mode_label,
+            color_hex=initial_color,
+        )
+        self.style_preview_btn = RoundedPillButton(
+            self.frame,
+            text=preview_text,
+            command=callbacks["on_open_settings"],
+            width=84,
+            height=30,
+            radius=15,
+            bg_hex="#FAF4EC",
+            hover_hex="#FFF3D6",
+            fg_hex=t.text_muted,
+            border_hex="#E6CFA8",
+            border_width=1,
+            font_size=12,
+            bold=True,
+            parent_bg=t.bg_card,
+            swatch_hex=swatch_hex,
+            shape_name=initial_shape,
+            padding_x=10,
+            auto_width=True,
+            min_width=44,
+        )
+        self.style_preview_btn.pack(side=tk.RIGHT, padx=2)
+        self.locked_buttons.append(self.style_preview_btn)
+
+    @staticmethod
+    def _format_style_preview(
+            shape_label: str,
+            mode: str,
+            mode_label: str,
+            color_hex: str,
+    ) -> tuple[str, str | None]:
+        if mode == "solid":
+            return shape_label, color_hex.upper()
+        return f"{shape_label} · {mode_label}", "#CBD5E1"
+
     def _make_button(self, key: str, text: str, command: Any, **kwargs: Any) -> RoundedPillButton:
         pal = self.theme.buttons[key]
+        padding_x = kwargs.pop("padding_x", 10)
         return RoundedPillButton(
             self.frame,
             text=text,
@@ -172,6 +197,7 @@ class EditorToolbar:
             active_fg_hex=pal.active_fg,
             border_hex=pal.border,
             parent_bg=self.theme.bg_card,
+            padding_x=padding_x,
             **kwargs,
         )
 
@@ -207,28 +233,26 @@ class EditorToolbar:
         self.text_tool_btn.set_active(active_tool == "text")
         self.arrow_tool_btn.set_active(active_tool == "arrow")
 
-    def sync_badges(
+    def sync_style_preview(
             self,
+            shape: str,
             shape_label: str,
             mode: str,
             mode_label: str,
             color_hex: str,
     ) -> None:
-        self.shape_badge.set_text(shape_label)
-        self.mode_badge.set_text(mode_label)
-        if mode == "solid":
-            col = color_hex.upper()
-            self.color_badge.set_text(col)
-            self.color_badge.set_palette(
-                bg_hex=col,
-                hover_hex=col,
-                fg_hex=pick_contrasting_fg_hex(col, self.theme.text_primary, "#FFFFFF"),
-                border_hex="#EED6B5",
-            )
-            if not self.color_badge.winfo_manager():
-                self.color_badge.pack(side=tk.LEFT, padx=2, before=self.sep_after_badges)
-        elif self.color_badge.winfo_manager():
-            self.color_badge.pack_forget()
+        preview_text, swatch_hex = self._format_style_preview(
+            shape_label=shape_label,
+            mode=mode,
+            mode_label=mode_label,
+            color_hex=color_hex,
+        )
+        self.style_preview_btn.set_style_preview(
+            text=preview_text,
+            shape_name=shape,
+            swatch_hex=swatch_hex,
+        )
+        self._on_bg_configure()
 
     def sync_pending_and_availability(self, pending_count: int, ocr_running: bool) -> None:
         if pending_count > 0:

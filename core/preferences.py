@@ -49,6 +49,7 @@ def is_valid_hex_color(value: str) -> bool:
 def get_default_prefs() -> Dict[str, Any]:
     return {
         "auto_ocr": False,
+        "auto_clipboard": False,
         "mask_mode": DEFAULT_MASK_MODE,
         "mask_color": DEFAULT_MASK_COLOR,
         "mask_shape": DEFAULT_MASK_SHAPE,
@@ -65,6 +66,8 @@ def load_prefs() -> Dict[str, Any]:
             return defaults
         if isinstance(data.get("auto_ocr"), bool):
             defaults["auto_ocr"] = data["auto_ocr"]
+        if isinstance(data.get("auto_clipboard"), bool):
+            defaults["auto_clipboard"] = data["auto_clipboard"]
         if data.get("mask_mode") in MASK_MODE_LABELS:
             defaults["mask_mode"] = data["mask_mode"]
         if isinstance(data.get("mask_color"), str) and is_valid_hex_color(data["mask_color"]):
@@ -80,6 +83,7 @@ def save_prefs(prefs: Dict[str, Any]) -> None:
     try:
         clean_payload = {
             "auto_ocr": bool(prefs.get("auto_ocr", False)),
+            "auto_clipboard": bool(prefs.get("auto_clipboard", False)),
             "mask_mode": prefs.get("mask_mode", DEFAULT_MASK_MODE),
             "mask_color": prefs.get("mask_color", DEFAULT_MASK_COLOR),
             "mask_shape": prefs.get("mask_shape", DEFAULT_MASK_SHAPE),

@@ -8,6 +8,7 @@ from typing import Optional, Tuple
 from PIL import Image
 
 from core.clipboard_win import get_image_from_clipboard
+from core.preferences import load_prefs
 from editor_window import PrivacyEditorWindow
 
 SPI_GETWORKAREA = 0x0030
@@ -68,8 +69,8 @@ def _create_empty_canvas_image(size: Tuple[int, int] = (960, 600)) -> Image.Imag
     return Image.new("RGB", size, "#1E293B")
 
 
-def load_source_image(arg_path: Optional[str]) -> Optional[Tuple[Image.Image, bool]]:
-    """优先读取命令行图片路径；否则读取剪贴板图片；无图时返回空白底图与 has_image=False"""
+def load_source_image(arg_path: Optional[str], auto_clipboard: bool = False) -> Optional[Tuple[Image.Image, bool]]:
+    """优先读取命令行图片路径；按配置决定无参数时是否读取剪贴板图片；无图时返回空白底图与 has_image=False"""
     if arg_path:
         try:
             with Image.open(arg_path) as img:
@@ -78,15 +79,16 @@ def load_source_image(arg_path: Optional[str]) -> Optional[Tuple[Image.Image, bo
             messagebox.showerror("打开失败", f"无法读取图片：{exc}")
             return None
 
-    clip_img = get_image_from_clipboard()
-    if clip_img is not None:
-        return clip_img, True
+    if auto_clipboard:
+        clip_img = get_image_from_clipboard()
+        if clip_img is not None:
+            return clip_img, True
 
     return _create_empty_canvas_image(), False
 
 
-def _compute_centered_window_rect(root: tk.Tk) -> Tuple[int, int, int, int]:
-    """计算可用工作区 2/3 居中窗口的 (x, y, w, h)"""
+def _center_window_with_fixed_width(root: tk.Tk) -> None:
+    """将窗口宽高均设为可用工作区的 2/3 并水平垂直居中"""
     root.update_idletasks()
     work_left, work_top, work_w, work_h = _get_work_area(root)
 
@@ -95,12 +97,6 @@ def _compute_centered_window_rect(root: tk.Tk) -> Tuple[int, int, int, int]:
 
     pos_x = work_left + max(0, (work_w - win_w) // 2)
     pos_y = work_top + max(0, (work_h - win_h) // 2)
-    return pos_x, pos_y, win_w, win_h
-
-
-def _center_window_with_fixed_width(root: tk.Tk) -> None:
-    """将窗口宽高均设为可用工作区的 2/3 并水平垂直居中"""
-    pos_x, pos_y, win_w, win_h = _compute_centered_window_rect(root)
     root.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
 
 
@@ -110,19 +106,19 @@ def main() -> None:
     root = tk.Tk()
     root.withdraw()
 
+    prefs = load_prefs()
+    auto_clipboard = bool(prefs.get("auto_clipboard", False))
     img_arg = sys.argv[1] if len(sys.argv) > 1 else None
-    loaded = load_source_image(img_arg)
+    loaded = load_source_image(img_arg, auto_clipboard=auto_clipboard)
 
     if loaded is None:
         root.destroy()
         return
 
-    pos_x, pos_y, win_w, win_h = _compute_centered_window_rect(root)
-    root.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
-
     source_image, has_image = loaded
     PrivacyEditorWindow(root, source_image, detector=None, has_image=has_image)
 
+    _center_window_with_fixed_width(root)
     root.deiconify()
     root.mainloop()
 

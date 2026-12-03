@@ -95,6 +95,7 @@ class PrivacyEditorWindow:
 
         prefs = load_prefs()
         self.auto_ocr_enabled: bool = bool(prefs["auto_ocr"])
+        self.auto_clipboard_enabled: bool = bool(prefs.get("auto_clipboard", False))
         self.mask_shape: str = str(prefs["mask_shape"])
         self.mode_var = tk.StringVar(value=str(prefs["mask_mode"]))
         self.mask_color_var = tk.StringVar(value=str(prefs["mask_color"]))
@@ -177,7 +178,7 @@ class PrivacyEditorWindow:
         self._build_ui()
         self.toast.set_anchor_widget(self.canvas)
         self._bind_shortcuts()
-        self._sync_status_badges()
+        self._sync_style_preview()
         self.toolbar.sync_tools(self.active_tool)
         self._sync_toolbar_state()
         self._recompute_display_geometry(avail_w=1120, avail_h=700)
@@ -308,13 +309,16 @@ class PrivacyEditorWindow:
             "on_clear_all": self._clear_all,
             "on_copy_and_close": self._copy_and_close,
         }
+        cur_mode = self.mode_var.get()
         self.toolbar = EditorToolbar(
             parent=self.root,
             theme=self.theme,
             outer_pad=self.TOOLBAR_OUTER_PAD,
             corner_radius=self.TOOLBAR_CORNER_RADIUS,
-            initial_shape_label=MASK_SHAPE_LABELS[self.mask_shape],
-            initial_mode_label=MASK_MODE_LABELS[self.mode_var.get()],
+            initial_shape=self.mask_shape,
+            initial_shape_label=MASK_SHAPE_LABELS.get(self.mask_shape, self.mask_shape),
+            initial_mode=cur_mode,
+            initial_mode_label=MASK_MODE_LABELS.get(cur_mode, cur_mode),
             initial_color=self.mask_color_var.get(),
             callbacks=callbacks,
         )
@@ -401,6 +405,7 @@ class PrivacyEditorWindow:
             current_mode=self.mode_var.get(),
             current_color=self.mask_color_var.get(),
             current_auto_ocr=self.auto_ocr_enabled,
+            current_auto_clipboard=self.auto_clipboard_enabled,
             shape_labels=MASK_SHAPE_LABELS,
             mode_labels=MASK_MODE_LABELS,
             color_options=MASK_COLOR_OPTIONS,
@@ -421,16 +426,18 @@ class PrivacyEditorWindow:
         self.mode_var.set(dlg.result["mask_mode"])
         self.mask_color_var.set(dlg.result["mask_color"])
         self.auto_ocr_enabled = dlg.result["auto_ocr"]
+        self.auto_clipboard_enabled = dlg.result["auto_clipboard"]
 
         save_prefs(
             {
                 "auto_ocr": self.auto_ocr_enabled,
+                "auto_clipboard": self.auto_clipboard_enabled,
                 "mask_mode": self.mode_var.get(),
                 "mask_color": self.mask_color_var.get(),
                 "mask_shape": self.mask_shape,
             }
         )
-        self._sync_status_badges()
+        self._sync_style_preview()
         self._render(force_image=True)
 
         if (
@@ -442,9 +449,10 @@ class PrivacyEditorWindow:
         ):
             self.ocr_controller.start(self.original_image)
 
-    def _sync_status_badges(self) -> None:
+    def _sync_style_preview(self) -> None:
         cur_mode = self.mode_var.get()
-        self.toolbar.sync_badges(
+        self.toolbar.sync_style_preview(
+            shape=self.mask_shape,
             shape_label=MASK_SHAPE_LABELS.get(self.mask_shape, self.mask_shape),
             mode=cur_mode,
             mode_label=MASK_MODE_LABELS.get(cur_mode, cur_mode),
@@ -478,12 +486,17 @@ class PrivacyEditorWindow:
                 self._render(force_image=True)
                 return
 
-        if self.selected_idx is not None and 0 <= self.selected_idx < len(self.rects):
-            self._push_undo()
-            self.rects.pop(self.selected_idx)
-            self.selected_idx = None
-            self._sync_toolbar_state()
-            self._render(force_image=True)
+        if not self.rects:
+            return
+        idx = (
+            self.selected_idx
+            if self.selected_idx is not None and 0 <= self.selected_idx < len(self.rects)
+            else len(self.rects) - 1
+        )
+        self._push_undo()
+        self.rects.pop(idx)
+        self.selected_idx = None
+        self._render(force_image=True)
 
     def _on_enter_shortcut(self, _event: Any = None) -> None:
         if not self._ocr_running:
@@ -706,11 +719,7 @@ class PrivacyEditorWindow:
     def _to_orig_coords(self, cx: int, cy: int) -> Tuple[int, int]:
         max_x = max(0, self.original_image.width - 1)
         max_y = max(0, self.original_image.height - 1)
-        safe_scale = max(1e-6, float(self.scale))
-        return (
-            int(max(0, min(max_x, round(cx / safe_scale)))),
-            int(max(0, min(max_y, round(cy / safe_scale)))),
-        )
+        return int(max(0, min(max_x, cx / self.scale))), int(max(0, min(max_y, cy / self.scale)))
 
     def _get_disp_rect_bounds(self, rect: Rect) -> Tuple[int, int, int, int]:
         x1, y1, x2, y2 = rect
@@ -1450,7 +1459,7 @@ class PrivacyEditorWindow:
         if self.selected_arrow_idx is not None and 0 <= self.selected_arrow_idx < len(self.arrows):
             arr = self.arrows[self.selected_arrow_idx]
             dx1, dy1 = int(round(arr.x1 * self.scale)), int(round(arr.y1 * self.scale))
-            dx2, dy2 = int(round(arr.x2 * self.scale)), int(round(arr.x2 * self.scale))
+            dx2, dy2 = int(round(arr.x2 * self.scale)), int(round(arr.y2 * self.scale))
             for px, py in ((dx1, dy1), (dx2, dy2)):
                 self.canvas.create_oval(
                     px - 4, py - 4, px + 4, py + 4,
