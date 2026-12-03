@@ -1,12 +1,17 @@
 import tkinter as tk
 from typing import Any, Callable, Dict, List
 
-from ui.theme import EditorTheme
+from ui.theme import EditorTheme, _adjust_hex, pick_contrasting_fg_hex
 from ui.widgets import RoundedPillButton, ToolbarDivider, render_rounded_card_cached
 
 
 class EditorToolbar:
     """封装主编辑器的顶部工具栏、打码样式预览与锁定状态。"""
+
+    ACTION_BUTTON_HEIGHT = 34
+    ACTION_BUTTON_RADIUS = 17
+    BADGE_HEIGHT = 30
+    BADGE_RADIUS = 15
 
     def __init__(
             self,
@@ -28,20 +33,25 @@ class EditorToolbar:
         self.locked_buttons: List[RoundedPillButton] = []
 
         t = self.theme
+        btn_h = self.ACTION_BUTTON_HEIGHT
+        btn_r = self.ACTION_BUTTON_RADIUS
+        badge_h = self.BADGE_HEIGHT
+        badge_r = self.BADGE_RADIUS
+
         toolbar_wrap = tk.Frame(parent, bg=t.bg_app, padx=self.outer_pad, pady=0)
         toolbar_wrap.pack(fill=tk.X, pady=(self.outer_pad, 0))
 
-        self.bg_canvas = tk.Canvas(toolbar_wrap, height=54, bg=t.bg_app, bd=0, highlightthickness=0)
+        self.bg_canvas = tk.Canvas(toolbar_wrap, height=56, bg=t.bg_app, bd=0, highlightthickness=0)
         self.bg_canvas.pack(fill=tk.X)
         self.bg_canvas.bind("<Configure>", self._on_bg_configure)
 
         self.frame = tk.Frame(self.bg_canvas, bg=t.bg_card)
         self.bg_canvas.create_window(12, 9, anchor=tk.NW, window=self.frame, tags="toolbar_win")
 
-        # 1. 标注工具组
+        # 1. 标注工具组（统一高度 34）
         self.mask_tool_btn = self._make_button(
             "mask", "打码", callbacks["on_mask_click"],
-            width=54, height=32, radius=15, border_width=2, font_size=12, bold=True,
+            width=56, height=btn_h, radius=btn_r, border_width=2, font_size=12, bold=True,
         )
         self.mask_tool_btn.pack(side=tk.LEFT, padx=2)
         self.mask_tool_btn.bind("<Button-3>", callbacks["on_mask_right_click"], add="+")
@@ -49,100 +59,103 @@ class EditorToolbar:
 
         self.box_tool_btn = self._make_button(
             "box", "选框", callbacks["on_box_click"],
-            width=44, height=32, radius=15, border_width=2, font_size=12, bold=True, icon_name="box", icon_size=17,
+            width=46, height=btn_h, radius=btn_r, border_width=2, font_size=12, bold=True, icon_name="box",
+            icon_size=17,
         )
         self.box_tool_btn.pack(side=tk.LEFT, padx=2)
         self.locked_buttons.append(self.box_tool_btn)
 
         self.text_tool_btn = self._make_button(
             "text", "文本", callbacks["on_text_click"],
-            width=44, height=32, radius=15, border_width=2, font_size=12, bold=True, icon_name="text", icon_size=17,
+            width=46, height=btn_h, radius=btn_r, border_width=2, font_size=12, bold=True, icon_name="text",
+            icon_size=17,
         )
         self.text_tool_btn.pack(side=tk.LEFT, padx=2)
         self.locked_buttons.append(self.text_tool_btn)
 
         self.arrow_tool_btn = self._make_button(
             "arrow", "箭头", callbacks["on_arrow_click"],
-            width=44, height=32, radius=15, border_width=2, font_size=12, bold=True, icon_name="arrow", icon_size=17,
+            width=46, height=btn_h, radius=btn_r, border_width=2, font_size=12, bold=True, icon_name="arrow",
+            icon_size=17,
         )
         self.arrow_tool_btn.pack(side=tk.LEFT, padx=2)
         self.locked_buttons.append(self.arrow_tool_btn)
 
-        ToolbarDivider(self.frame, t.bg_card, height=32, color=t.divider_rgba).pack(side=tk.LEFT, padx=2)
+        ToolbarDivider(self.frame, t.bg_card, height=btn_h, color=t.divider_rgba).pack(side=tk.LEFT, padx=3)
 
-        # 2. OCR 与确认覆盖
+        # 2. OCR 与确认覆盖（统一高度 34）
         self.ocr_btn = self._make_button(
             "ocr", "一键 OCR 打码", callbacks["on_manual_ocr"],
-            width=106, height=32, radius=16, border_width=2, font_size=12, bold=True,
+            width=108, height=btn_h, radius=btn_r, border_width=2, font_size=12, bold=True,
         )
         self.ocr_btn.pack(side=tk.LEFT, padx=2)
 
         self.confirm_cover_btn = self._make_button(
             "confirm", "确认覆盖", callbacks["on_confirm_pending"],
-            width=104, height=32, radius=16, border_width=2, font_size=12, bold=True,
+            width=106, height=btn_h, radius=btn_r, border_width=2, font_size=12, bold=True,
         )
         self.locked_buttons.append(self.confirm_cover_btn)
 
-        ToolbarDivider(self.frame, t.bg_card, height=32, color=t.divider_rgba).pack(side=tk.LEFT, padx=2)
+        ToolbarDivider(self.frame, t.bg_card, height=btn_h, color=t.divider_rgba).pack(side=tk.LEFT, padx=3)
 
-        # 3. 图片来源组（截图 / 选择独立撞色） + 右侧竖向分隔线
+        # 3. 图片来源组（截图 / 选择独立撞色，统一高度 34） + 右侧竖向分隔线
         self.capture_btn = self._make_button(
             "capture", "截图", callbacks["on_capture"],
-            width=56, height=32, radius=16, border_width=2, font_size=12, bold=True,
+            width=58, height=btn_h, radius=btn_r, border_width=2, font_size=12, bold=True,
         )
         self.capture_btn.pack(side=tk.LEFT, padx=2)
         self.locked_buttons.append(self.capture_btn)
 
         self.select_btn = self._make_button(
             "select", "选择", callbacks["on_select_image"],
-            width=56, height=32, radius=16, border_width=2, font_size=12, bold=True,
+            width=58, height=btn_h, radius=btn_r, border_width=2, font_size=12, bold=True,
         )
         self.select_btn.pack(side=tk.LEFT, padx=2)
         self.locked_buttons.append(self.select_btn)
 
-        ToolbarDivider(self.frame, t.bg_card, height=32, color=t.divider_rgba).pack(side=tk.LEFT, padx=2)
+        ToolbarDivider(self.frame, t.bg_card, height=btn_h, color=t.divider_rgba).pack(side=tk.LEFT, padx=3)
 
-        # 4. 历史编辑组（撤销 / 清空） + 右侧竖向分隔线 + 独立“设置”按钮
+        # 4. 历史编辑组（撤销 / 清空，统一高度 34） + 右侧竖向分隔线 + 独立“设置”按钮（高度 34）
         self.undo_btn = self._make_button(
             "undo", "撤销", callbacks["on_undo"],
-            width=56, height=32, radius=16, border_width=2, font_size=12, bold=True,
+            width=58, height=btn_h, radius=btn_r, border_width=2, font_size=12, bold=True,
         )
         self.undo_btn.pack(side=tk.LEFT, padx=2)
         self.locked_buttons.append(self.undo_btn)
 
         self.clear_btn = self._make_button(
             "clear", "清空", callbacks["on_clear_all"],
-            width=56, height=32, radius=16, border_width=2, font_size=12, bold=True,
+            width=58, height=btn_h, radius=btn_r, border_width=2, font_size=12, bold=True,
         )
         self.clear_btn.pack(side=tk.LEFT, padx=2)
         self.locked_buttons.append(self.clear_btn)
 
-        ToolbarDivider(self.frame, t.bg_card, height=32, color=t.divider_rgba).pack(side=tk.LEFT, padx=2)
+        ToolbarDivider(self.frame, t.bg_card, height=btn_h, color=t.divider_rgba).pack(side=tk.LEFT, padx=3)
 
         self.settings_btn = self._make_button(
             "badge", "设置", callbacks["on_open_settings"],
-            width=52, height=32, radius=16, border_width=2, font_size=12, bold=True,
+            width=54, height=btn_h, radius=btn_r, border_width=2, font_size=12, bold=True,
         )
         self.settings_btn.pack(side=tk.LEFT, padx=2)
         self.locked_buttons.append(self.settings_btn)
 
-        # 5. 右侧输出区（复制并完成 / 已标注徽章 / 打码形状颜色徽章）
+        # 5. 右侧输出与双徽章（按钮高度统一 34，两徽章高度统一 30）
         self.copy_btn = self._make_button(
             "copy", "复制并完成", callbacks["on_copy_and_close"],
-            width=108, height=34, radius=17, border_width=2, font_size=13, bold=True,
+            width=110, height=btn_h, radius=btn_r, border_width=2, font_size=13, bold=True,
         )
         self.copy_btn.pack(side=tk.RIGHT, padx=2)
         self.locked_buttons.append(self.copy_btn)
 
         self.count_badge = self._make_button(
             "count", "已标注 0 处", lambda: None,
-            width=88, height=30, radius=15, border_width=2, font_size=12, bold=True,
+            width=92, height=badge_h, radius=badge_r, border_width=2, font_size=12, bold=True,
         )
         self.count_badge.configure(cursor="arrow")
         self.count_badge.unbind("<Button-1>")
         self.count_badge.pack(side=tk.RIGHT, padx=2)
 
-        preview_text, swatch_hex = self._format_style_preview(
+        preview_text, swatch_hex, badge_bg = self._format_style_preview(
             shape_label=initial_shape_label,
             mode=initial_mode,
             mode_label=initial_mode_label,
@@ -152,13 +165,13 @@ class EditorToolbar:
             self.frame,
             text=preview_text,
             command=callbacks["on_open_settings"],
-            width=84,
-            height=30,
-            radius=15,
-            bg_hex="#9775FA",
-            hover_hex="#B197FC",
-            fg_hex="#FFFFFF",
-            border_hex="#F3F0FF",
+            width=88,
+            height=badge_h,
+            radius=badge_r,
+            bg_hex=badge_bg,
+            hover_hex=_adjust_hex(badge_bg, 22),
+            fg_hex=pick_contrasting_fg_hex(badge_bg),
+            border_hex=_adjust_hex(badge_bg, -55),
             border_width=2,
             font_size=12,
             bold=True,
@@ -178,10 +191,11 @@ class EditorToolbar:
             mode: str,
             mode_label: str,
             color_hex: str,
-    ) -> tuple[str, str | None]:
+    ) -> tuple[str, str | None, str]:
         if mode == "solid":
-            return shape_label, color_hex.upper()
-        return f"{shape_label} · {mode_label}", "#CBD5E1"
+            clean_hex = color_hex.upper()
+            return shape_label, clean_hex, clean_hex
+        return f"{shape_label} · {mode_label}", "#FDE047", "#9333EA"
 
     def _make_button(self, key: str, text: str, command: Any, **kwargs: Any) -> RoundedPillButton:
         pal = self.theme.buttons.get(key) or self.theme.buttons["capture"]
@@ -241,11 +255,17 @@ class EditorToolbar:
             mode_label: str,
             color_hex: str,
     ) -> None:
-        preview_text, swatch_hex = self._format_style_preview(
+        preview_text, swatch_hex, badge_bg = self._format_style_preview(
             shape_label=shape_label,
             mode=mode,
             mode_label=mode_label,
             color_hex=color_hex,
+        )
+        self.style_preview_btn.set_palette(
+            bg_hex=badge_bg,
+            hover_hex=_adjust_hex(badge_bg, 22),
+            fg_hex=pick_contrasting_fg_hex(badge_bg),
+            border_hex=_adjust_hex(badge_bg, -55),
         )
         self.style_preview_btn.set_style_preview(
             text=preview_text,
