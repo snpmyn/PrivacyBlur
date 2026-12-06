@@ -12,6 +12,7 @@ pip install -r requirements.txt
 
 ```
 @staticmethod
+# noinspection PyTypeChecker
 # noinspection DuplicatedCode
 # noinspection PyShadowingBuiltins
 ```
